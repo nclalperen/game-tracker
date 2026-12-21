@@ -5,6 +5,7 @@ mod ally;
 mod steam;
 mod local_llm;
 mod sessions;
+mod vdf;
 use commands::{
   get_opencritic_score, get_steam_price_try, hltb_clear_cache, hltb_search, steam_get_app_details, steam_get_applist,
   steam_get_current_players, steam_get_news, steam_get_owned_games, steam_get_player_achievements, steam_get_price,
@@ -57,10 +58,3 @@ fn main() {
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 }
-
-
-
-
-
-
-
