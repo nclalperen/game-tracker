@@ -1,13 +1,9 @@
-import { invoke } from '@tauri-apps/api/core';
+import { allyChat, ollamaStatus } from "./allyBridge";
 
-export async function localChat(prompt: string): Promise<string> {
-  return await invoke<string>('local_llm_chat_cmd', { prompt });
-}
-
-export async function localEmbed(texts: string[]): Promise<number[][]> {
-  return await invoke<number[][]>('local_llm_embed_cmd', { texts });
-}
-
+/**
+ * Keeps the Settings page's "local" choice working now that the app no longer brings its
+ * own models: both choices talk to the user's Ollama. Delete this file with that choice.
+ */
 export type LocalDetect = {
   chat_path: string;
   embed_path: string;
@@ -16,6 +12,15 @@ export type LocalDetect = {
   found?: string[];
 };
 
+export async function localChat(prompt: string): Promise<string> {
+  return await allyChat("local", prompt);
+}
+
+export async function localEmbed(_texts: string[]): Promise<number[][]> {
+  throw new Error("Embeddings are no longer used. The AI reads your exported library directly.");
+}
+
 export async function localDetect(): Promise<LocalDetect> {
-  return await invoke<LocalDetect>('local_llm_detect_cmd');
+  const { model, models } = await ollamaStatus();
+  return { chat_path: model ?? "", chat_exists: model !== null, embed_path: "", embed_exists: false, found: models };
 }

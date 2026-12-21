@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { call } from "./call";
 import { isTauri } from "./bridge";
 
 export type SteamProfile = {
@@ -327,7 +327,7 @@ export async function resolveVanity(vanity: string): Promise<string> {
   if (/^\d{17}$/.test(normalized)) {
     return normalized;
   }
-  return invoke<string>("steam_resolve_vanity", { vanity: normalized });
+  return call<string>("steam_resolve_vanity", { vanity: normalized });
 }
 
 export async function ensureSteamId(raw: string): Promise<{ id: string; resolved: boolean }> {
@@ -347,44 +347,44 @@ export async function ensureSteamId(raw: string): Promise<{ id: string; resolved
 
 export async function getSteamProfile(steamId: string): Promise<SteamProfile> {
   ensureTauri("fetch Steam profile");
-  const raw = await invoke<any>("steam_get_profile", { steamid: steamId });
+  const raw = await call<any>("steam_get_profile", { steamid: steamId });
   return mapProfile(raw);
 }
 
 export async function getOwnedGames(steamId: string, includeFree = true): Promise<SteamOwnedGame[]> {
   ensureTauri("fetch Steam owned games");
-  const raw = await invoke<any[]>("steam_get_owned_games", { steamid: steamId, includeFree });
+  const raw = await call<any[]>("steam_get_owned_games", { steamid: steamId, includeFree });
   return Array.isArray(raw) ? raw.map(mapOwnedGame) : [];
 }
 
 export async function getRecentlyPlayed(steamId: string): Promise<SteamRecentlyPlayed[]> {
   ensureTauri("fetch recently played games");
-  const raw = await invoke<any[]>("steam_get_recently_played", { steamid: steamId });
+  const raw = await call<any[]>("steam_get_recently_played", { steamid: steamId });
   return Array.isArray(raw) ? raw.map(mapRecentlyPlayed) : [];
 }
 
 export async function getAppDetails(appId: number): Promise<SteamAppDetails> {
   ensureTauri("fetch Steam app details");
-  const raw = await invoke<any>("steam_get_app_details", { appid: appId });
+  const raw = await call<any>("steam_get_app_details", { appid: appId });
   return mapAppDetails(raw);
 }
 
 export async function getPrice(appId: number): Promise<SteamPrice | null> {
   ensureTauri("fetch Steam price");
-  const raw = await invoke<any | null>("steam_get_price", { appid: appId });
+  const raw = await call<any | null>("steam_get_price", { appid: appId });
   if (!raw) return null;
   return mapPrice(raw);
 }
 
 export async function getNews(appId: number, count = 4): Promise<SteamNewsItem[]> {
   ensureTauri("fetch Steam news");
-  const raw = await invoke<any[]>("steam_get_news", { appid: appId, count });
+  const raw = await call<any[]>("steam_get_news", { appid: appId, count });
   return Array.isArray(raw) ? raw.map(mapNews) : [];
 }
 
 export async function getCurrentPlayers(appId: number): Promise<number | null> {
   ensureTauri("fetch Steam player counts");
-  const raw = await invoke<number | null>("steam_get_current_players", { appid: appId });
+  const raw = await call<number | null>("steam_get_current_players", { appid: appId });
   return typeof raw === "number" ? raw : null;
 }
 
@@ -393,21 +393,21 @@ export async function getPlayerAchievements(
   appId: number,
 ): Promise<SteamPlayerAchievements | null> {
   ensureTauri("fetch Steam achievements");
-  const raw = await invoke<any | null>("steam_get_player_achievements", { steamid: steamId, appid: appId });
+  const raw = await call<any | null>("steam_get_player_achievements", { steamid: steamId, appid: appId });
   if (!raw) return null;
   return mapPlayerAchievements(raw);
 }
 
 export async function getSchemaForGame(appId: number): Promise<SteamAchievementSchema | null> {
   ensureTauri("fetch Steam achievement schema");
-  const raw = await invoke<any | null>("steam_get_schema_for_game", { appid: appId });
+  const raw = await call<any | null>("steam_get_schema_for_game", { appid: appId });
   if (!raw) return null;
   return mapSchema(raw);
 }
 
 export async function getAppList(): Promise<SteamAppIdName[]> {
   ensureTauri("fetch Steam app list");
-  const raw = await invoke<any[]>("steam_get_applist");
+  const raw = await call<any[]>("steam_get_applist");
   return Array.isArray(raw)
     ? raw.map((item) => ({
         appId: item?.appid ?? 0,
@@ -418,7 +418,7 @@ export async function getAppList(): Promise<SteamAppIdName[]> {
 
 export async function scanSteamManifests(): Promise<SteamInstallInfo[]> {
   ensureTauri("scan Steam manifests");
-  const raw = await invoke<any[]>("steam_scan_manifests");
+  const raw = await call<any[]>("steam_scan_manifests");
   return Array.isArray(raw) ? raw.map(mapInstall) : [];
 }
 
@@ -426,6 +426,6 @@ export async function getSteamWishlist(steamId: string, cc: string, lang: string
   ensureTauri("fetch Steam wishlist");
   const region = cc.trim().toLowerCase();
   const language = lang.trim().toLowerCase();
-  const raw = await invoke<any[]>("steam_get_wishlist", { steamid: steamId, cc: region, lang: language });
+  const raw = await call<any[]>("steam_get_wishlist", { steamid: steamId, cc: region, lang: language });
   return Array.isArray(raw) ? raw.map(mapWishlistItem) : [];
 }

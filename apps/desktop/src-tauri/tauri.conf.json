@@ -11,6 +11,21 @@
   },
   "app": {
     "withGlobalTauri": true,
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "img-src": "'self' data: https://media.rawg.io https://*.steamstatic.com https://steamcdn-a.akamaihd.net https://images.igdb.com https://placehold.co",
+        "media-src": "'self' https://media.rawg.io https://*.steamstatic.com https://steamcdn-a.akamaihd.net",
+        "connect-src": "'self' ipc: http://ipc.localhost https://api.rawg.io",
+        "worker-src": "'self'",
+        "object-src": "'none'",
+        "frame-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
+      }
+    },
     "windows": [
       { "title": "Game Tracker", "width": 1280, "height": 800, "resizable": true }
     ]
@@ -25,17 +40,6 @@
       "icons/icon.ico"
     ],
     "targets": ["msi"],
-    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } },
-    "resources": ["bin/llama/**/*", "models/**/*"]
-  },
-  "plugins": {
-    "updater": {
-      "active": true,
-      "dialog": false,
-      "endpoints": [
-        "https://updates.example.com/game-tracker/{{target}}/{{current_version}}"
-      ],
-      "pubkey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEt5npJNmPR9U1FVLtZL1NVr7DiIP9N6byjHgNsx3Rp3XIan+FJxuxMxDPZWS9Vyuk3F7S3w7Dnk3a1JpN96CBQ=="
-    }
+    "windows": { "webviewInstallMode": { "type": "downloadBootstrapper" } }
   }
 }

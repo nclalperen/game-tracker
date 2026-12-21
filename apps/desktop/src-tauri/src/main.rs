@@ -3,8 +3,11 @@
 mod commands;
 mod ally;
 mod steam;
-mod local_llm;
+mod error;
+mod ollama;
+mod secrets;
 mod sessions;
+mod vdf;
 use commands::{
   get_opencritic_score, get_steam_price_try, hltb_clear_cache, hltb_search, steam_get_app_details, steam_get_applist,
   steam_get_current_players, steam_get_news, steam_get_owned_games, steam_get_player_achievements, steam_get_price,
@@ -20,11 +23,9 @@ fn main() {
   }
 
   tauri::Builder::default()
-    .plugin(tauri_plugin_updater::Builder::new().build())
-    .plugin(tauri_plugin_process::init())
     .invoke_handler(tauri::generate_handler![
       commands::sessions_enable_cmd,
-      commands::sessions_now_playing_cmd,
+      commands::sessions_supported_cmd,
       hltb_search,
       hltb_clear_cache,
       get_steam_price_try,
@@ -42,25 +43,16 @@ fn main() {
       steam_get_schema_for_game,
       steam_get_applist,
       steam_scan_manifests,
-      commands::ally_version_cmd,
       commands::ally_get_data_dir,
       commands::ally_write_export,
-      commands::ally_embed_cmd,
-      commands::ally_start_rag_cmd,
       commands::ally_chat_cmd,
+      commands::ollama_status,
       commands::pack_diagnostics_cmd,
-      commands::local_llm_chat_cmd,
-      commands::local_llm_embed_cmd,
-      commands::local_llm_detect_cmd,
+      secrets::secrets_status,
+      secrets::secrets_set,
+      secrets::secrets_clear,
+      secrets::secrets_read,
     ])
-    .setup(|app| { let _ = crate::sessions::sessions_enable(app.handle().clone(), true); Ok(()) })
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 }
-
-
-
-
-
-
-

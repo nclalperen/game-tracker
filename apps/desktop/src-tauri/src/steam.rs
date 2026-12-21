@@ -8,12 +8,14 @@ use std::{
   env,
   fs::{self, File},
   io::{BufReader, BufWriter},
-  path::{PathBuf},
+  path::{Path, PathBuf},
   sync::Mutex,
   thread::sleep,
   time::{Duration, Instant},
 };
 use thiserror::Error;
+
+use crate::{error::CommandError, secrets::{self, Provider}, vdf};
 
 const USER_AGENT: &str = "GameTracker/Steam (+https://tracker.local)";
 const API_HOST: &str = "api.steampowered.com";
@@ -44,7 +46,7 @@ static LAST_REQUEST: Lazy<Mutex<HashMap<&'static str, Instant>>> =
 
 #[derive(Debug, Error)]
 pub enum SteamError {
-  #[error("STEAM_WEB_API_KEY is not configured")]
+  #[error("No Steam key is set")]
   MissingApiKey,
   #[error("HTTP error: {0}")]
   Http(String),
@@ -59,8 +61,11 @@ pub enum SteamError {
 }
 
 impl From<reqwest::Error> for SteamError {
+  /// The request URL holds the Steam key and these messages reach the screen, the
+  /// saved logs and the diagnostics archive, so the URL is always left out.
   fn from(err: reqwest::Error) -> Self {
-    SteamError::Http(err.to_string())
+    let err = err.without_url();
+    if err.is_decode() { SteamError::Parse(err.to_string()) } else { SteamError::Http(err.to_string()) }
   }
 }
 
@@ -226,7 +231,10 @@ pub struct InstallInfo {
 }
 
 fn steam_api_key() -> SteamResult<String> {
-  env::var("STEAM_WEB_API_KEY").map_err(|_| SteamError::MissingApiKey)
+  secrets::require(Provider::Steam).map_err(|error| match error {
+    CommandError::Text(message) => SteamError::Io(message),
+    CommandError::Coded { .. } => SteamError::MissingApiKey,
+  })
 }
 
 fn steam_cc() -> String {
@@ -248,10 +256,16 @@ fn data_root() -> SteamResult<PathBuf> {
   Ok(dir)
 }
 
+/// Cache names contain a Steam ID and a language from outside, so keep them plain.
+fn cache_file_name(name: &str) -> String {
+  name
+    .chars()
+    .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
+    .collect()
+}
+
 fn cache_path(name: &str) -> SteamResult<PathBuf> {
-  let mut path = data_root()?;
-  path.push(name);
-  Ok(path)
+  Ok(data_root()?.join(cache_file_name(name)))
 }
 
 fn read_cache<T: DeserializeOwned>(name: &str, ttl: Duration) -> SteamResult<Option<T>> {
@@ -268,8 +282,8 @@ fn read_cache<T: DeserializeOwned>(name: &str, ttl: Duration) -> SteamResult<Opt
     }
   }
   let reader = BufReader::new(File::open(&path)?);
-  let value = serde_json::from_reader(reader).map_err(|e| SteamError::Parse(e.to_string()))?;
-  Ok(Some(value))
+  // A half-written or outdated cache file is a miss, not an error the user can do nothing about.
+  Ok(serde_json::from_reader(reader).ok())
 }
 
 fn write_cache<T: Serialize>(name: &str, value: &T) -> SteamResult<()> {
@@ -296,6 +310,30 @@ fn fallback_app_title(appid: u32) -> String {
   format!("App {appid}")
 }
 
+/// Steam sends these placeholders (or nothing) for delisted or unreleased apps.
+fn is_placeholder_title(title: &str) -> bool {
+  title.trim().is_empty() || title == "App" || title == "Unknown App"
+}
+
+/// Asks the store for the real name when a wishlist row only had a placeholder.
+fn resolve_title(appid: u32, raw_title: &str) -> String {
+  if !is_placeholder_title(raw_title) {
+    return raw_title.to_string();
+  }
+  match get_app_details(appid) {
+    Ok(Some(details)) if !is_placeholder_title(&details.name) => details.name,
+    _ => fallback_app_title(appid),
+  }
+}
+
+/// Shortens a response body for an error message without cutting through a character.
+fn snippet(body: &str, max_chars: usize) -> String {
+  match body.char_indices().nth(max_chars) {
+    Some((end, _)) => format!("{}…", &body[..end]),
+    None => body.to_string(),
+  }
+}
+
 fn iso_from_timestamp(value: i64) -> Option<String> {
   if value <= 0 {
     return None;
@@ -311,7 +349,7 @@ fn api_get<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> SteamRe
     .query(query)
     .send()?
     .error_for_status()?;
-  response.json().map_err(|e| SteamError::Parse(e.to_string()))
+  Ok(response.json()?)
 }
 
 fn wishlist_from_api(steamid: &str, region: &str, language: &str) -> SteamResult<Vec<WishlistRow>> {
@@ -358,7 +396,8 @@ fn wishlist_from_api(steamid: &str, region: &str, language: &str) -> SteamResult
     }
 
     for item in items {
-      if let Some(row) = map_wishlist_api_item(&item, region) {
+      if let Some(mut row) = map_wishlist_api_item(&item, region) {
+        row.title = resolve_title(row.appid, &row.title);
         rows.push(row);
       }
     }
@@ -382,10 +421,11 @@ fn wishlist_from_api(steamid: &str, region: &str, language: &str) -> SteamResult
   Ok(rows)
 }
 
+/// Maps one item without touching the network; `title` may still be a placeholder.
 fn map_wishlist_api_item(item: &Value, fallback_currency: &str) -> Option<WishlistRow> {
   let appid = item.get("appid").and_then(|v| v.as_u64()).map(|v| v as u32)?;
   let store_item = item.get("store_item").and_then(|v| v.as_object());
-  let raw_title = item
+  let title = item
     .get("name")
     .and_then(|v| v.as_str())
     .or_else(|| {
@@ -393,19 +433,8 @@ fn map_wishlist_api_item(item: &Value, fallback_currency: &str) -> Option<Wishli
         .and_then(|si| si.get("name").or_else(|| si.get("localized_name")))
         .and_then(|v| v.as_str())
     })
-    .unwrap_or("");
-  let mut title = if raw_title.trim().is_empty() || raw_title == "App" || raw_title == "Unknown App" {
-    fallback_app_title(appid)
-  } else {
-    raw_title.to_string()
-  };
-  if raw_title.trim().is_empty() || raw_title == "App" || raw_title == "Unknown App" {
-    if let Ok(Some(details)) = get_app_details(appid) {
-      if !details.name.trim().is_empty() && details.name != "Unknown App" {
-        title = details.name.clone();
-      }
-    }
-  }
+    .unwrap_or("")
+    .to_string();
 
   let added_at_iso = item
     .get("added")
@@ -505,7 +534,7 @@ fn store_get(path: &str, query: &[(&str, String)]) -> SteamResult<Value> {
     .query(query)
     .send()?
     .error_for_status()?;
-  response.json().map_err(|e| SteamError::Parse(e.to_string()))
+  Ok(response.json()?)
 }
 
 pub fn resolve_vanity(vanity: &str) -> SteamResult<String> {
@@ -750,7 +779,7 @@ pub fn get_recently_played_games(steamid: &str) -> SteamResult<Vec<RecentGame>> 
   Ok(games)
 }
 
-fn parse_store_payload(appid: u32, cc: &str, lang: &str) -> SteamResult<(Option<AppDetails>, Option<Price>)> {
+fn fetch_store_payload(appid: u32, cc: &str, lang: &str) -> SteamResult<(Option<AppDetails>, Option<Price>)> {
   let payload = store_get(
     "api/appdetails",
     &[
@@ -759,7 +788,14 @@ fn parse_store_payload(appid: u32, cc: &str, lang: &str) -> SteamResult<(Option<
       ("l", lang.to_string()),
     ],
   )?;
+  parse_store_response(&payload, appid, iso_now())
+}
 
+fn parse_store_response(
+  payload: &Value,
+  appid: u32,
+  iso: String,
+) -> SteamResult<(Option<AppDetails>, Option<Price>)> {
   let entry = payload
     .get(appid.to_string())
     .ok_or_else(|| SteamError::Response("App not present in store response".into()))?;
@@ -775,7 +811,6 @@ fn parse_store_payload(appid: u32, cc: &str, lang: &str) -> SteamResult<(Option<
     .and_then(|v| v.as_object())
     .ok_or_else(|| SteamError::Response("Store data missing".into()))?;
 
-  let iso = iso_now();
   let genres = data
     .get("genres")
     .and_then(|v| v.as_array())
@@ -858,7 +893,7 @@ pub fn get_app_details(appid: u32) -> SteamResult<Option<AppDetails>> {
     return Ok(Some(details));
   }
 
-  let (details, price) = parse_store_payload(appid, &cc, &lang)?;
+  let (details, price) = fetch_store_payload(appid, &cc, &lang)?;
   if let Some(details) = &details {
     write_cache(&cache_name, details)?;
   }
@@ -876,11 +911,108 @@ pub fn get_price(appid: u32) -> SteamResult<Option<Price>> {
   if let Some(price) = read_cache(&cache_name, TTL_PRICE)? {
     return Ok(Some(price));
   }
-  let (_, price) = parse_store_payload(appid, &cc, &lang)?;
+  let (_, price) = fetch_store_payload(appid, &cc, &lang)?;
   if let Some(price) = &price {
     write_cache(&cache_name, price)?;
   }
   Ok(price)
+}
+
+/// Maps one row of the public wishlist page without touching the network; `title` may
+/// still be a placeholder.
+fn map_wishlist_store_entry(appid: u32, entry: &Value, fallback_currency: &str) -> WishlistRow {
+  let title = entry.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+
+  let added_at_iso = entry
+    .get("added")
+    .and_then(|v| v.as_i64())
+    .and_then(iso_from_timestamp);
+
+  let priority_raw = entry
+    .get("priority")
+    .and_then(|v| v.as_i64())
+    .and_then(|v| i32::try_from(v).ok());
+  let priority = priority_raw.filter(|p| *p >= 0);
+
+  let mut initial: Option<i32> = None;
+  let mut final_price: Option<i32> = None;
+  let mut discount_percent: Option<i32> = None;
+  let mut sale_end_iso: Option<String> = None;
+  let mut currency = entry
+    .get("currency")
+    .and_then(|v| v.as_str())
+    .map(|s| s.to_string());
+
+  if let Some(subs) = entry.get("subs").and_then(|v| v.as_array()) {
+    if let Some(sub) = subs.first() {
+      if let Some(v) = sub.get("price_in_cents").and_then(|val| val.as_i64()) {
+        initial = i32::try_from(v).ok();
+      }
+      if let Some(v) = sub
+        .get("price_in_cents_with_discount")
+        .or_else(|| sub.get("price_with_discount"))
+        .or_else(|| sub.get("price"))
+        .and_then(|val| val.as_i64())
+      {
+        final_price = i32::try_from(v).ok();
+      }
+      if final_price.is_none() {
+        final_price = initial;
+      }
+      if let Some(v) = sub
+        .get("percent_savings")
+        .or_else(|| sub.get("discount_pct"))
+        .and_then(|val| val.as_i64())
+      {
+        discount_percent = i32::try_from(v).ok();
+      } else if let Some(text) = sub
+        .get("percent_savings_text")
+        .and_then(|val| val.as_str())
+      {
+        let parsed = text
+          .trim()
+          // Shown as "-50%".
+          .trim_matches(['-', '%'])
+          .parse::<i32>()
+          .ok();
+        if let Some(pct) = parsed {
+          discount_percent = Some(pct);
+        }
+      }
+      if currency.is_none() {
+        currency = sub
+          .get("currency")
+          .and_then(|val| val.as_str())
+          .map(|s| s.to_string());
+      }
+      if let Some(end) = sub
+        .get("discount_end_date")
+        .or_else(|| sub.get("discount_end_timestamp"))
+        .and_then(|val| val.as_i64())
+      {
+        sale_end_iso = iso_from_timestamp(end);
+      }
+    }
+  }
+
+  if let Some(v) = entry
+    .get("sale_price")
+    .and_then(|val| val.as_i64())
+  {
+    final_price = final_price.or_else(|| i32::try_from(v).ok());
+  }
+
+  WishlistRow {
+    appid,
+    title,
+    added_at_iso,
+    priority,
+    currency: currency.map(|c| c.to_uppercase()).or_else(|| Some(fallback_currency.to_string())),
+    initial,
+    final_price,
+    discount_percent: discount_percent.map(|pct| pct.clamp(0, 100)),
+    sale_end_iso,
+  }
 }
 
 pub fn get_wishlist(steamid: &str, cc: &str, lang: &str) -> SteamResult<Vec<WishlistRow>> {
@@ -972,13 +1104,9 @@ pub fn get_wishlist(steamid: &str, cc: &str, lang: &str) -> SteamResult<Vec<Wish
     }
 
     let value: Value = serde_json::from_str(&body).map_err(|err| {
-      let snippet = if body.len() > 240 {
-        format!("{}…", &body[..240])
-      } else {
-        body.clone()
-      };
       SteamError::Parse(format!(
-        "Failed to decode wishlist JSON ({err}). Body starts with: {snippet}"
+        "Failed to decode wishlist JSON ({err}). Body starts with: {}",
+        snippet(&body, 240)
       ))
     })?;
     let map = match value.as_object() {
@@ -996,112 +1124,9 @@ pub fn get_wishlist(steamid: &str, cc: &str, lang: &str) -> SteamResult<Vec<Wish
         Ok(id) => id,
         Err(_) => continue,
       };
-      let raw_title = entry
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-      let mut title = if raw_title.trim().is_empty() || raw_title == "App" || raw_title == "Unknown App" {
-        fallback_app_title(appid)
-      } else {
-        raw_title.to_string()
-      };
-      if raw_title.trim().is_empty() || raw_title == "App" || raw_title == "Unknown App" {
-        if let Ok(Some(details)) = get_app_details(appid) {
-          if !details.name.trim().is_empty() && details.name != "Unknown App" {
-            title = details.name.clone();
-          }
-        }
-      }
-
-      let added_at_iso = entry
-        .get("added")
-        .and_then(|v| v.as_i64())
-        .and_then(iso_from_timestamp);
-
-      let priority_raw = entry
-        .get("priority")
-        .and_then(|v| v.as_i64())
-        .and_then(|v| i32::try_from(v).ok());
-      let priority = priority_raw.filter(|p| *p >= 0);
-
-      let mut initial: Option<i32> = None;
-      let mut final_price: Option<i32> = None;
-      let mut discount_percent: Option<i32> = None;
-      let mut sale_end_iso: Option<String> = None;
-      let mut currency = entry
-        .get("currency")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-      if let Some(subs) = entry.get("subs").and_then(|v| v.as_array()) {
-        if let Some(sub) = subs.first() {
-          if let Some(v) = sub.get("price_in_cents").and_then(|val| val.as_i64()) {
-            initial = i32::try_from(v).ok();
-          }
-          if let Some(v) = sub
-            .get("price_in_cents_with_discount")
-            .or_else(|| sub.get("price_with_discount"))
-            .or_else(|| sub.get("price"))
-            .and_then(|val| val.as_i64())
-          {
-            final_price = i32::try_from(v).ok();
-          }
-          if final_price.is_none() {
-            final_price = initial;
-          }
-          if let Some(v) = sub
-            .get("percent_savings")
-            .or_else(|| sub.get("discount_pct"))
-            .and_then(|val| val.as_i64())
-          {
-            discount_percent = i32::try_from(v).ok();
-          } else if let Some(text) = sub
-            .get("percent_savings_text")
-            .and_then(|val| val.as_str())
-          {
-            let parsed = text
-              .trim()
-              .trim_end_matches('%')
-              .parse::<i32>()
-              .ok();
-            if let Some(pct) = parsed {
-              discount_percent = Some(pct);
-            }
-          }
-          if currency.is_none() {
-            currency = sub
-              .get("currency")
-              .and_then(|val| val.as_str())
-              .map(|s| s.to_string());
-          }
-          if let Some(end) = sub
-            .get("discount_end_date")
-            .or_else(|| sub.get("discount_end_timestamp"))
-            .and_then(|val| val.as_i64())
-          {
-            sale_end_iso = iso_from_timestamp(end);
-          }
-        }
-      }
-
-      if let Some(v) = entry
-        .get("sale_price")
-        .and_then(|val| val.as_i64())
-      {
-        final_price = final_price.or_else(|| i32::try_from(v).ok());
-      }
-
-      results.push(WishlistRow {
-        appid,
-        title,
-        added_at_iso,
-        priority,
-        currency: currency.map(|c| c.to_uppercase()).or_else(|| Some(fallback_currency.clone())),
-        initial,
-        final_price,
-        discount_percent: discount_percent.map(|pct| pct.clamp(0, 100)),
-        sale_end_iso,
-      });
+      let mut row = map_wishlist_store_entry(appid, entry, &fallback_currency);
+      row.title = resolve_title(appid, &row.title);
+      results.push(row);
       page_had_rows = true;
     }
 
@@ -1354,106 +1379,308 @@ fn steam_root_candidates() -> Vec<PathBuf> {
   roots
 }
 
+/// Reads the library paths from `libraryfolders.vdf`, in both the current layout
+/// (numbered blocks with a `path`) and the one before 2021 (numbered paths).
+fn parse_library_folders(content: &str) -> SteamResult<Vec<PathBuf>> {
+  let doc = vdf::parse(content).map_err(SteamError::Parse)?;
+  let folders = doc
+    .block("libraryfolders")
+    .ok_or_else(|| SteamError::Parse("libraryfolders.vdf has no 'libraryfolders' block".into()))?;
+  Ok(
+    folders
+      .iter()
+      // The old layout mixes in entries such as "TimeNextStatsReport".
+      .filter(|(key, _)| key.parse::<u32>().is_ok())
+      .filter_map(|(_, value)| match value {
+        vdf::Value::Block(block) => block.text("path"),
+        vdf::Value::Text(path) => Some(path.as_str()),
+      })
+      .filter(|path| !path.trim().is_empty())
+      .map(PathBuf::from)
+      .collect(),
+  )
+}
+
 fn library_folders() -> SteamResult<Vec<PathBuf>> {
+  let mut first_error = None;
   for root in steam_root_candidates() {
-    let library_file = root.join("steamapps/libraryfolders.vdf");
+    let library_file = root.join("steamapps").join("libraryfolders.vdf");
     if !library_file.exists() {
       continue;
     }
-    let content = fs::read_to_string(&library_file)?;
-    let v: Value = vdf_serde::from_str(&content).map_err(|e| SteamError::Parse(e.to_string()))?;
-    if let Some(obj) = v.get("libraryfolders").and_then(|v| v.as_object()) {
-      let mut paths = Vec::new();
-      for value in obj.values() {
-        if let Some(path) = value.get("path").and_then(|p| p.as_str()) {
-          paths.push(PathBuf::from(path));
-        } else if let Some(path) = value.as_str() {
-          paths.push(PathBuf::from(path));
-        }
-      }
-      if paths.is_empty() && root.exists() {
-        paths.push(root.clone());
-      }
-      if !paths.is_empty() {
-        return Ok(paths);
+    let parsed = fs::read_to_string(&library_file)
+      .map_err(SteamError::from)
+      .and_then(|content| parse_library_folders(&content));
+    match parsed {
+      // Steam always has a library in its own folder.
+      Ok(paths) if paths.is_empty() => return Ok(vec![root]),
+      Ok(paths) => return Ok(paths),
+      Err(err) => {
+        first_error.get_or_insert(err);
       }
     }
   }
-  Ok(Vec::new())
+  match first_error {
+    Some(err) => Err(err),
+    None => Ok(Vec::new()),
+  }
+}
+
+/// `installdir` comes from a file on disk, so it must stay a plain folder name.
+fn is_plain_folder_name(name: &str) -> bool {
+  !name.trim().is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+}
+
+fn parse_app_manifest(content: &str, steamapps: &Path, manifest_path: &Path) -> Option<InstallInfo> {
+  let doc = vdf::parse(content).ok()?;
+  let app_state = doc.block("AppState")?;
+  let appid = app_state.text("appid")?.parse::<u32>().ok()?;
+  let number = |key: &str| app_state.text(key).and_then(|v| v.parse::<u64>().ok());
+  let installdir = app_state.text("installdir").map(str::to_string);
+  let install_path = installdir
+    .as_deref()
+    .filter(|dir| is_plain_folder_name(dir))
+    .map(|dir| steamapps.join("common").join(dir).to_string_lossy().to_string());
+
+  Some(InstallInfo {
+    appid,
+    name: app_state.text("name").map(str::to_string),
+    installdir,
+    install_path,
+    size_on_disk: number("SizeOnDisk"),
+    last_updated: number("LastUpdated"),
+    manifest_path: Some(manifest_path.to_string_lossy().to_string()),
+  })
+}
+
+fn is_app_manifest(file_name: &str) -> bool {
+  file_name.starts_with("appmanifest_") && file_name.ends_with(".acf")
+}
+
+fn scan_libraries(libraries: &[PathBuf]) -> Vec<InstallInfo> {
+  let mut installs = Vec::new();
+  for library in libraries {
+    let steamapps = library.join("steamapps");
+    // A library on an unplugged drive is normal, so skip what can't be read.
+    let Ok(entries) = fs::read_dir(&steamapps) else { continue };
+    for entry in entries.flatten() {
+      if !entry.file_name().to_str().is_some_and(is_app_manifest) {
+        continue;
+      }
+      let path = entry.path();
+      if let Ok(content) = fs::read_to_string(&path) {
+        installs.extend(parse_app_manifest(&content, &steamapps, &path));
+      }
+    }
+  }
+  installs
 }
 
 pub fn scan_manifests() -> SteamResult<Vec<InstallInfo>> {
-  let mut installs = Vec::new();
-  for lib in library_folders()? {
-    let steamapps = lib.join("steamapps");
-    if !steamapps.exists() {
-      continue;
-    }
-    let entries = match fs::read_dir(&steamapps) {
-      Ok(entries) => entries,
-      Err(_) => continue,
-    };
-    for entry in entries.flatten() {
-      let path = entry.path();
-      let file_name = match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name,
-        None => continue,
-      };
-      if !file_name.starts_with("appmanifest_") || !file_name.ends_with(".acf") {
-        continue;
-      }
-      let content = match fs::read_to_string(&path) {
-        Ok(content) => content,
-        Err(_) => continue,
-      };
-      let v: Value = match vdf_serde::from_str(&content) {
-        Ok(val) => val,
-        Err(_) => continue,
-      };
-      let app_state = match v.get("AppState").and_then(|state| state.as_object()) {
-        Some(state) => state,
-        None => continue,
-      };
-      let appid = match app_state
-        .get("appid")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<u32>().ok())
-      {
-        Some(id) => id,
-        None => continue,
-      };
-      let name = app_state
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-      let installdir = app_state
-        .get("installdir")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-      let install_path = installdir
-        .as_ref()
-        .map(|dir| steamapps.join("common").join(dir).to_string_lossy().to_string());
-      let size_on_disk = app_state
-        .get("SizeOnDisk")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<u64>().ok())
-        .or_else(|| app_state.get("SizeOnDisk").and_then(|v| v.as_u64()));
-      let last_updated = app_state
-        .get("LastUpdated")
-        .and_then(|v| v.as_str())
-        .and_then(|s| s.parse::<u64>().ok())
-        .or_else(|| app_state.get("LastUpdated").and_then(|v| v.as_u64()));
+  Ok(scan_libraries(&library_folders()?))
+}
 
-      installs.push(InstallInfo {
-        appid,
-        name,
-        installdir,
-        install_path,
-        size_on_disk,
-        last_updated,
-        manifest_path: Some(path.to_string_lossy().to_string()),
-      });
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn errors_never_contain_the_api_key() {
+    // A closed port on this machine, so the request fails without leaving it.
+    let request = CLIENT.get("http://127.0.0.1:1/api").query(&[("key", "SECRETKEY"), ("steamid", "1")]);
+    let error = SteamError::from(request.send().unwrap_err()).to_string();
+    assert!(!error.contains("SECRETKEY"), "{error}");
+  }
+
+  use serde_json::json;
+
+  const LIBRARIES: &str = r#"
+"libraryfolders"
+{
+	"contentstatsid"		"-123456789"
+	"0"
+	{
+		"path"		"C:\\Program Files (x86)\\Steam"
+		"label"		""
+		"apps"
+		{
+			"620"		"12817137482"
+		}
+	}
+	"1"
+	{
+		"path"		"D:\\Oyunlar\\Steam Kütüphanesi"
+	}
+}
+"#;
+
+  const MANIFEST: &str = r#"
+"AppState"
+{
+	"appid"		"620"
+	"universe"		"1"
+	"name"		"Portal 2"
+	"StateFlags"		"4"
+	"installdir"		"Portal 2"
+	"LastUpdated"		"1700000000"
+	"SizeOnDisk"		"12817137482"
+	"InstalledDepots"
+	{
+		"621"
+		{
+			"manifest"		"1"
+		}
+	}
+}
+"#;
+
+  #[test]
+  fn reads_library_paths_from_the_current_layout() {
+    assert_eq!(
+      parse_library_folders(LIBRARIES).unwrap(),
+      [PathBuf::from(r"C:\Program Files (x86)\Steam"), PathBuf::from(r"D:\Oyunlar\Steam Kütüphanesi")]
+    );
+  }
+
+  #[test]
+  fn reads_library_paths_from_the_old_layout() {
+    let old = r#""LibraryFolders" { "TimeNextStatsReport" "1600000000" "ContentStatsID" "1" "1" "E:\\Steam" }"#;
+    assert_eq!(parse_library_folders(old).unwrap(), [PathBuf::from(r"E:\Steam")]);
+  }
+
+  #[test]
+  fn reports_a_library_file_it_cannot_read() {
+    assert!(parse_library_folders("\"libraryfolders\" {").is_err());
+    assert!(parse_library_folders("\"other\" { }").is_err());
+  }
+
+  #[test]
+  fn reads_an_app_manifest() {
+    let steamapps = Path::new("lib").join("steamapps");
+    let info = parse_app_manifest(MANIFEST, &steamapps, &steamapps.join("appmanifest_620.acf")).unwrap();
+    assert_eq!(info.appid, 620);
+    assert_eq!(info.name.as_deref(), Some("Portal 2"));
+    assert_eq!(info.size_on_disk, Some(12_817_137_482));
+    assert_eq!(info.last_updated, Some(1_700_000_000));
+    let expected = steamapps.join("common").join("Portal 2").to_string_lossy().to_string();
+    assert_eq!(info.install_path, Some(expected));
+  }
+
+  #[test]
+  fn an_app_manifest_cannot_point_outside_its_library() {
+    for dir in ["..", r"..\\..\\Windows", "/etc", r"C:\\Windows", ""] {
+      let text = format!(r#""AppState" {{ "appid" "1" "installdir" "{dir}" }}"#);
+      let info = parse_app_manifest(&text, Path::new("lib"), Path::new("m")).unwrap();
+      assert_eq!(info.install_path, None, "installdir {dir:?}");
     }
   }
-  Ok(installs)
+
+  #[test]
+  fn skips_manifests_without_a_usable_id() {
+    for text in ["", "\"AppState\" { }", "\"AppState\" { \"appid\" \"x\" }", "\"AppState\" {"] {
+      assert!(parse_app_manifest(text, Path::new("lib"), Path::new("m")).is_none(), "accepted {text:?}");
+    }
+  }
+
+  #[test]
+  fn scans_real_folders_and_ignores_missing_libraries_and_other_files() {
+    let root = env::temp_dir().join(format!("gametracker-steam-{}", std::process::id()));
+    let steamapps = root.join("steamapps");
+    fs::create_dir_all(&steamapps).unwrap();
+    fs::write(steamapps.join("appmanifest_620.acf"), MANIFEST).unwrap();
+    fs::write(steamapps.join("appmanifest_1.acf"), "damaged {").unwrap();
+    fs::write(steamapps.join("appmanifest_620.acf.bak"), MANIFEST).unwrap();
+    let installs = scan_libraries(&[root.join("unplugged"), root.clone()]);
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(installs.iter().map(|i| i.appid).collect::<Vec<_>>(), [620]);
+  }
+
+  #[test]
+  fn reads_store_details_and_price() {
+    let payload = json!({ "620": { "success": true, "data": {
+      "name": "Portal 2", "is_free": false, "header_image": "https://x/h.jpg",
+      "genres": [{ "id": "1", "description": "Action" }, { "id": "2" }],
+      "categories": [{ "description": "Co-op" }],
+      "release_date": { "coming_soon": false, "date": "18 Apr, 2011" },
+      "pc_requirements": { "minimum": "<b>Min</b>" },
+      "price_overview": { "currency": "TRY", "initial": 1000, "final": 500, "discount_percent": 50 }
+    } } });
+    let (details, price) = parse_store_response(&payload, 620, "now".into()).unwrap();
+    let (details, price) = (details.unwrap(), price.unwrap());
+    assert_eq!(details.name, "Portal 2");
+    assert_eq!(details.genres, ["Action"]);
+    assert_eq!(details.categories, ["Co-op"]);
+    assert_eq!(details.release_date.as_deref(), Some("18 Apr, 2011"));
+    assert_eq!(details.pc_requirements.unwrap().recommended, None);
+    assert_eq!((price.currency.as_str(), price.initial, price.final_, price.discount_percent), ("TRY", 1000, 500, 50));
+  }
+
+  #[test]
+  fn a_free_or_unknown_app_has_no_price() {
+    // Steam sends an empty list instead of an object when there are no requirements.
+    let free = json!({ "1": { "success": true, "data": { "is_free": true, "pc_requirements": [] } } });
+    let (details, price) = parse_store_response(&free, 1, "now".into()).unwrap();
+    let details = details.unwrap();
+    assert_eq!((details.name.as_str(), details.is_free), ("App 1", true));
+    assert!(details.pc_requirements.is_none() && price.is_none());
+
+    let unknown = parse_store_response(&json!({ "1": { "success": false } }), 1, "now".into()).unwrap();
+    assert!(unknown.0.is_none() && unknown.1.is_none());
+    assert!(parse_store_response(&json!({}), 1, "now".into()).is_err());
+    assert!(parse_store_response(&json!({ "1": { "success": true } }), 1, "now".into()).is_err());
+  }
+
+  #[test]
+  fn maps_a_wishlist_api_item() {
+    let item = json!({ "appid": 620, "added": 1_700_000_000, "priority": 3, "store_item": {
+      "name": "Portal 2",
+      "best_purchase_option": { "currency": "usd", "original_price_in_cents": 999, "discounted_price_in_cents": 499,
+        "discount_percent": 50, "discount_end_date": 1_700_100_000 }
+    } });
+    let row = map_wishlist_api_item(&item, "us").unwrap();
+    assert_eq!((row.appid, row.title.as_str(), row.priority), (620, "Portal 2", Some(3)));
+    assert_eq!((row.currency.as_deref(), row.initial, row.final_price), (Some("USD"), Some(999), Some(499)));
+    assert_eq!(row.added_at_iso.as_deref(), Some("2023-11-14T22:13:20+00:00"));
+    assert!(row.sale_end_iso.is_some());
+    assert!(map_wishlist_api_item(&json!({ "name": "no id" }), "us").is_none());
+  }
+
+  #[test]
+  fn maps_a_wishlist_page_entry() {
+    let entry = json!({ "name": "Portal 2", "priority": -1, "added": 0, "subs": [
+      { "price_in_cents": 1000, "price_in_cents_with_discount": 500, "percent_savings_text": "-50%", "currency": "eur" }
+    ] });
+    let row = map_wishlist_store_entry(620, &entry, "US");
+    assert_eq!((row.initial, row.final_price, row.discount_percent), (Some(1000), Some(500), Some(50)));
+    assert_eq!((row.currency.as_deref(), row.priority, row.added_at_iso), (Some("EUR"), None, None));
+  }
+
+  #[test]
+  fn a_wishlist_page_entry_without_prices_still_maps() {
+    let row = map_wishlist_store_entry(1, &json!({ "subs": [] }), "US");
+    assert!(is_placeholder_title(&row.title));
+    assert_eq!((row.initial, row.final_price, row.discount_percent), (None, None, None));
+    let full_price = map_wishlist_store_entry(1, &json!({ "subs": [{ "price_in_cents": 700 }] }), "US");
+    assert_eq!(full_price.final_price, Some(700));
+  }
+
+  #[test]
+  fn timestamps_accept_seconds_and_milliseconds() {
+    assert_eq!(iso_from_timestamp(1_700_000_000).as_deref(), Some("2023-11-14T22:13:20+00:00"));
+    assert_eq!(iso_from_timestamp(1_700_000_000_000), iso_from_timestamp(1_700_000_000));
+    assert_eq!(iso_from_timestamp(0), None);
+    assert_eq!(iso_from_timestamp(-5), None);
+  }
+
+  #[test]
+  fn error_snippets_never_split_a_character() {
+    assert_eq!(snippet("ışık", 2), "ış…");
+    assert_eq!(snippet("kısa", 240), "kısa");
+  }
+
+  #[test]
+  fn cache_names_stay_inside_the_cache_folder() {
+    assert_eq!(cache_file_name("steam_app_620_us_en.json"), "steam_app_620_us_en.json");
+    assert_eq!(cache_file_name(r"steam_profile_..\..\x.json"), "steam_profile_.._.._x.json");
+  }
 }
