@@ -103,6 +103,10 @@ test("saves a plan, ticks it off and finishes the game", async ({ page }) => {
     await plan(page).getByLabel(`Sitting ${n}`).click();
     await expect(plan(page)).toContainText(`${n} of 4 sittings done`);
   }
+  await expect(plan(page)).not.toContainText("more like these");
+  await plan(page).getByLabel("Sitting 4").click();
+  await expect(plan(page)).toContainText("3 of 4 sittings done");
+  await plan(page).getByLabel("Sitting 4").click();
   await page.getByRole("button", { name: "Mark as finished" }).click();
   await expect(topPick(page).getByRole("heading", { name: "Short Backlog" })).toBeVisible();
   await expect(leftOut(page)).toContainText("Current Game (finished)");

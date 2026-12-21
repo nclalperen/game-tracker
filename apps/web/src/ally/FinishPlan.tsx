@@ -121,9 +121,11 @@ export function FinishPlan({ plan, onFinished }: { plan: FinishPlanState; onFini
   const steps = saved?.steps ?? preview;
   const firstOpen = steps.findIndex((step) => !step.done);
   const allDone = steps.length > 0 && firstOpen === -1;
-  // Whole groups of five, so ticking one off doesn't move the rest.
-  const start = saved && !allDone ? Math.floor(firstOpen / STEPS_SHOWN) * STEPS_SHOWN : 0;
-  const shown = allDone ? [] : steps.slice(start, start + STEPS_SHOWN);
+  // Whole groups of five, so ticking one off doesn't move the rest. A finished plan keeps
+  // its last group on screen, so the last tick can be taken back.
+  const current = allDone ? steps.length - 1 : firstOpen;
+  const start = saved ? Math.floor(current / STEPS_SHOWN) * STEPS_SHOWN : 0;
+  const shown = steps.slice(start, start + STEPS_SHOWN);
   const after = steps.length - start - shown.length;
 
   let title: string;
