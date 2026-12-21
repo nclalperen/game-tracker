@@ -1,5 +1,6 @@
 import {
   describePick,
+  orderForLead,
   rankDeals,
   rankPlayNext,
   type CoachMode,
@@ -38,6 +39,7 @@ function toPlayCandidate(candidate: AICandidate): PlayCandidate {
     // The library only records games found on disk, so "no" means "not known".
     installed: candidate.installed ? true : null,
     tags: candidate.tags,
+    plan: candidate.plan,
   };
 }
 
@@ -103,7 +105,7 @@ export function rankCandidates(candidates: AICandidate[], options: CandidateRank
     if (result.picks.length) note = "No game matched those tags, so they were ignored.";
   }
 
-  const ids = result.picks.map((pick) => pick.id);
+  const ids = orderForLead(result.picks).map((pick) => pick.id);
   if (everything) ids.push(...result.leftOut.map((entry) => entry.id));
   return {
     ordered: lookUp(ids),

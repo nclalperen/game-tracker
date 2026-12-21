@@ -21,6 +21,8 @@ export type PlayCandidate = {
   installed?: boolean | null;
   addedISO?: string | null;
   tags?: string[] | null;
+  /** The saved plan, if there is one: minutes in ticked sittings and in open ones. */
+  plan?: { doneMinutes: number; leftMinutes: number } | null;
 };
 
 export type PlayGroup = "keep-going" | "pick-back-up" | "start-fresh" | "play-again";
@@ -33,7 +35,9 @@ export type PlayReason =
   | { kind: "not-started" }
   /** `certain` is false when only the playtime suggests it. */
   | { kind: "finished"; certain: boolean }
-  | { kind: "time-left"; hoursLeft: number; sittings: number; sittingMinutes: number }
+  | { kind: "time-left"; hoursLeft: number; sittings: number; sittingMinutes: number; lastIsShorter: boolean }
+  /** Every sitting of the saved plan is ticked and no time is left. */
+  | { kind: "plan-done" }
   | { kind: "past-usual-length"; playedHours: number; hoursToBeat: number }
   | { kind: "length-unknown" }
   | { kind: "critic-score"; score: number }
@@ -119,6 +123,7 @@ type Facts = {
   installed: boolean | null;
   added: number;
   tags: string[];
+  plan: { doneMinutes: number; leftMinutes: number } | null;
 };
 
 function readFacts(candidate: PlayCandidate, now: number): Facts {
@@ -137,6 +142,7 @@ function readFacts(candidate: PlayCandidate, now: number): Facts {
     installed: candidate.installed ?? null,
     added: Number.isNaN(added) ? Number.POSITIVE_INFINITY : added,
     tags: (candidate.tags ?? []).map((tag) => tag.toLowerCase()),
+    plan: candidate.plan ?? null,
   };
 }
 
@@ -167,6 +173,7 @@ function mergeCopies(copies: Facts[]): Facts {
         : null,
     added: Math.min(...copies.map((copy) => copy.added)),
     tags: Array.from(new Set(copies.flatMap((copy) => copy.tags))),
+    plan: lead.plan ?? copies.find((copy) => copy.plan != null)?.plan ?? null,
   };
 }
 
@@ -179,24 +186,47 @@ function progressSignal(facts: Facts, started: boolean, replay: boolean): [numbe
   return [1 - faded * (1 - PROGRESS_STALE), { kind: "last-played", daysAgo: facts.daysAgo }];
 }
 
+/**
+ * Takes ticked sittings off the time left. The recorded playtime may or may not
+ * include them already, so the plan's open sittings decide how much to take off.
+ */
+function afterTicks(minutesLeft: number, plan: { doneMinutes: number; leftMinutes: number }): number {
+  return Math.max(0, minutesLeft - plan.doneMinutes, Math.min(minutesLeft, plan.leftMinutes));
+}
+
 function rate(facts: Facts, sitting: number, weights: SignalWeights): PlayPick & { exact: number } {
   const playedHours = facts.playedMinutes / 60;
-  const started = facts.playedMinutes >= STARTED_MINUTES || facts.status === "playing";
   const pastLength = facts.hoursToBeat != null && playedHours >= facts.hoursToBeat;
   const replay = facts.status === "beaten" || (pastLength && facts.status !== "playing");
-  const minutesLeft =
+  // A completed plan of a finished game belongs to the last time it was played.
+  const ticked =
+    facts.plan != null && facts.plan.doneMinutes > 0 && !(replay && facts.plan.leftMinutes <= 0) ? facts.plan : null;
+  const started = facts.playedMinutes >= STARTED_MINUTES || facts.status === "playing" || ticked != null;
+  const fullMinutes =
     facts.hoursToBeat != null && (replay || !pastLength)
       ? Math.max(1, Math.round(facts.hoursToBeat * 60 - (replay ? 0 : facts.playedMinutes)))
       : null;
-  const sittingsLeft = minutesLeft != null ? splitIntoSittings(minutesLeft, sitting).length : null;
+  const remaining = fullMinutes != null && ticked ? afterTicks(fullMinutes, ticked) : fullMinutes;
+  const planDone = remaining === 0;
+  const minutesLeft = planDone ? null : remaining;
+  const sittings = minutesLeft != null ? splitIntoSittings(minutesLeft, sitting) : [];
+  const sittingsLeft = minutesLeft != null ? sittings.length : null;
 
   const length: [number, PlayReason] =
     minutesLeft != null && sittingsLeft != null
       ? [
           clamp01(1 - Math.log(sittingsLeft) / Math.log(LONG_GAME_SITTINGS)),
-          { kind: "time-left", hoursLeft: minutesLeft / 60, sittings: sittingsLeft, sittingMinutes: sitting },
+          {
+            kind: "time-left",
+            hoursLeft: minutesLeft / 60,
+            sittings: sittingsLeft,
+            sittingMinutes: sitting,
+            lastIsShorter: sittings[sittings.length - 1] < sitting,
+          },
         ]
-      : [
+      : planDone
+        ? [1, { kind: "plan-done" }]
+        : [
           LENGTH_UNKNOWN,
           pastLength
             ? { kind: "past-usual-length", playedHours, hoursToBeat: facts.hoursToBeat! }
@@ -325,6 +355,19 @@ export function hasKnownFacts(pick: PlayPick): boolean {
       reason.kind === "past-usual-length" ||
       reason.kind === "critic-score",
   );
+}
+
+/**
+ * Puts the games that can lead first, keeping the ranking's order otherwise: a
+ * game of unknown length can't be planned, and one known only by title has no
+ * reason to be on top.
+ */
+export function orderForLead(picks: PlayPick[]): PlayPick[] {
+  const tier = (pick: PlayPick) => {
+    if (!hasKnownFacts(pick)) return 2;
+    return pick.signals.some(({ reason }) => reason.kind === "length-unknown") ? 1 : 0;
+  };
+  return [0, 1, 2].flatMap((wanted) => picks.filter((pick) => tier(pick) === wanted));
 }
 
 /**

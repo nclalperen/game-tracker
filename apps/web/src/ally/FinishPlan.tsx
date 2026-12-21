@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { formatMinutes, planSessions } from "@tracker/core";
-import { getPlanForIdentity, getSetting, savePlan, setSetting, updatePlan, type PlanRow, type PlanStep } from "@/db";
+import { describeMoreSittings, formatMinutes, MARATHON_MINUTES, planSessions, type PlayPick } from "@tracker/core";
+import { db, getSetting, savePlan, setSetting, updatePlan, type PlanRow, type PlanStep } from "@/db";
 
 const PACE_KEY = "suggest.sittingsPerWeek";
 const DEFAULT_PACE = 3;
@@ -23,10 +23,36 @@ function formatDay(iso: string | null | undefined): string {
 
 export type FinishPlanState = ReturnType<typeof useFinishPlan>;
 
+const openMinutes = (row: PlanRow) => row.steps.reduce((sum, step) => (step.done ? sum : sum + step.minutes), 0);
+
+/** Every saved plan. Without them the page still suggests games. */
+export async function loadPlans(): Promise<PlanRow[]> {
+  try {
+    return await db.plans.toArray();
+  } catch (reason) {
+    console.warn("Could not read the saved plans", reason);
+    return [];
+  }
+}
+
+/** Plans with a sitting still to do, the one used last first. */
+export function unfinishedPlans(plans: PlanRow[]): PlanRow[] {
+  return plans
+    .filter((row) => row.steps.some((step) => !step.done))
+    .sort((a, b) => b.updatedAtISO.localeCompare(a.updatedAtISO));
+}
+
+type FinishPlanOptions = {
+  identityId: string | null;
+  pick: PlayPick | null;
+  sittingMinutes: number;
+  plans: PlanRow[];
+  onChange: (update: (plans: PlanRow[]) => PlanRow[]) => void;
+};
+
 /** The plan for one game: a preview that follows the choices on the page, or the one that was saved. */
-export function useFinishPlan(identityId: string | null, minutesLeft: number | null, sittingMinutes: number) {
+export function useFinishPlan({ identityId, pick, sittingMinutes, plans, onChange }: FinishPlanOptions) {
   const [pace, setPace] = useState(DEFAULT_PACE);
-  const [loaded, setLoaded] = useState<{ identityId: string; row: PlanRow | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -41,22 +67,12 @@ export function useFinishPlan(identityId: string | null, minutesLeft: number | n
     };
   }, []);
 
-  useEffect(() => {
-    if (!identityId) return;
-    let cancelled = false;
-    setError(null);
-    getPlanForIdentity(identityId)
-      .then((row) => {
-        if (!cancelled) setLoaded({ identityId, row });
-      })
-      .catch((reason) => {
-        console.warn("Could not read the saved plan", reason);
-        if (!cancelled) setLoaded({ identityId, row: null });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [identityId]);
+  useEffect(() => setError(null), [identityId]);
+
+  const saved = (identityId && plans.find((row) => row.identityId === identityId)) || null;
+  // Without a usable game length, what is still open in the saved plan is the best estimate.
+  const minutesLeft = pick?.minutesLeft ?? (saved ? openMinutes(saved) : null);
+  const replay = pick?.group === "play-again";
 
   const preview = useMemo<PlanStep[]>(() => {
     if (minutesLeft == null) return [];
@@ -64,9 +80,10 @@ export function useFinishPlan(identityId: string | null, minutesLeft: number | n
     return steps.map((step) => ({ ...step, done: false }));
   }, [minutesLeft, sittingMinutes, pace]);
 
-  // The row belongs to another game until the new one has been read.
-  const ready = loaded != null && loaded.identityId === identityId;
-  const saved = ready ? loaded.row : null;
+  const putRow = useCallback(
+    (row: PlanRow) => onChange((rows) => [...rows.filter((other) => other.identityId !== row.identityId), row]),
+    [onChange],
+  );
 
   const changePace = useCallback((next: number) => {
     const value = Math.min(MAX_PACE, Math.max(1, next));
@@ -76,15 +93,17 @@ export function useFinishPlan(identityId: string | null, minutesLeft: number | n
 
   const save = useCallback(async () => {
     if (!identityId || !preview.length) return;
+    // Sittings already ticked stay in a new plan, unless they belong to an earlier playthrough.
+    const done = saved?.steps.filter((step) => step.done) ?? [];
+    const keep = replay && done.length === saved?.steps.length ? [] : done;
     try {
-      const row = await savePlan(identityId, preview);
+      putRow(await savePlan(identityId, [...keep, ...preview]));
       setError(null);
-      setLoaded({ identityId, row });
     } catch (reason) {
       console.error("Could not save the plan", reason);
       setError("The plan couldn't be saved. Try again.");
     }
-  }, [identityId, preview]);
+  }, [identityId, preview, saved, replay, putRow]);
 
   const toggleStep = useCallback(
     async (index: number) => {
@@ -92,20 +111,20 @@ export function useFinishPlan(identityId: string | null, minutesLeft: number | n
       const steps = saved.steps.map((step, i) => (i === index ? { ...step, done: !step.done } : step));
       const doneCount = steps.filter((step) => step.done).length;
       // Show the tick at once, and take it back only if it can't be saved.
-      setLoaded({ identityId, row: { ...saved, steps, doneCount } });
+      putRow({ ...saved, steps, doneCount, updatedAtISO: new Date().toISOString() });
       try {
         await updatePlan(saved.id, steps);
         setError(null);
       } catch (reason) {
         console.error("Could not update the plan", reason);
-        setLoaded((current) => (current?.identityId === identityId ? { identityId, row: saved } : current));
+        putRow(saved);
         setError("That change couldn't be saved. Try again.");
       }
     },
-    [identityId, saved],
+    [identityId, saved, putRow],
   );
 
-  return { ready, saved, preview, pace, changePace, save, toggleStep, error };
+  return { saved, preview, pace, changePace, save, toggleStep, error };
 }
 
 function previewLine(steps: PlanStep[], pace: number): string {
@@ -116,7 +135,14 @@ function previewLine(steps: PlanStep[], pace: number): string {
   return `At ${pace} a week you'd finish around ${formatDay(last)}${months}.`;
 }
 
-export function FinishPlan({ plan, onFinished }: { plan: FinishPlanState; onFinished: () => void }) {
+type FinishPlanProps = {
+  plan: FinishPlanState;
+  /** Whether the game's usual length is known, to explain a missing plan. */
+  lengthKnown: boolean;
+  onFinished: () => void;
+};
+
+export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
   const { saved, preview, pace, changePace, save, toggleStep, error } = plan;
   const steps = saved?.steps ?? preview;
   const firstOpen = steps.findIndex((step) => !step.done);
@@ -126,7 +152,9 @@ export function FinishPlan({ plan, onFinished }: { plan: FinishPlanState; onFini
   const current = allDone ? steps.length - 1 : firstOpen;
   const start = saved ? Math.floor(current / STEPS_SHOWN) * STEPS_SHOWN : 0;
   const shown = steps.slice(start, start + STEPS_SHOWN);
-  const after = steps.length - start - shown.length;
+  const more = describeMoreSittings(steps.slice(start + shown.length).map((step) => step.minutes));
+  const tooLong =
+    saved != null && preview.length > 0 && steps.some((step) => !step.done && step.minutes > MARATHON_MINUTES);
 
   let title: string;
   let line: string;
@@ -137,7 +165,9 @@ export function FinishPlan({ plan, onFinished }: { plan: FinishPlanState; onFini
       : `The last sitting is planned for ${formatDay(steps[steps.length - 1]?.dateSuggestion) || "later"}.`;
   } else if (!steps.length) {
     title = "No plan yet";
-    line = "We need to know how long the game takes. You can add its length in the Library.";
+    line = lengthKnown
+      ? "You've already played longer than it usually takes, so we can't tell how much is left."
+      : "We don't know how long this game takes, so we can't plan it. You can add its length in the Library.";
   } else {
     title = steps.length === 1 ? "One sitting to finish" : `${steps.length} sittings to finish`;
     line = previewLine(steps, pace);
@@ -176,7 +206,14 @@ export function FinishPlan({ plan, onFinished }: { plan: FinishPlanState; onFini
           })}
         </ol>
       ) : null}
-      {after > 0 ? <p className="text-sm text-zinc-600">Then {after} more like these.</p> : null}
+      {more ? <p className="text-sm text-zinc-600">{more}</p> : null}
+      {tooLong ? (
+        <p className="text-sm">
+          Some sittings here are longer than three and a half hours. A new plan would have sittings of up to{" "}
+          {formatMinutes(Math.max(...preview.map((step) => step.minutes)))}. This one stays as it is until you start a
+          new one.
+        </p>
+      ) : null}
 
       {!saved && steps.length > 1 ? (
         <div className="flex items-center gap-2 text-sm text-zinc-600">

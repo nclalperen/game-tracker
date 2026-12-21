@@ -23,7 +23,7 @@ function mapLibraryGame(candidate: PlayCandidate, game: LibraryGame): AICandidat
     playtimeForeverMin: candidate.playedMinutes ?? null,
     lastPlayedAtISO: candidate.lastPlayedISO ?? null,
   };
-  return { ...base, gameId: candidate.gameId, features: computeFeatures(base) };
+  return { ...base, gameId: candidate.gameId, plan: candidate.plan, features: computeFeatures(base) };
 }
 
 /** Deals store prices in minor units (cents, kuruş); everything here uses whole units. */

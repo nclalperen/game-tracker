@@ -33,8 +33,21 @@ export function formatDaysAgo(days: number): string {
   return days < 730 ? "over a year ago" : `${Math.floor(days / 365)} years ago`;
 }
 
-function formatSittings(sittings: number, sittingMinutes: number): string {
-  return sittings === 1 ? "one sitting" : `${sittings} sittings of ${formatMinutes(sittingMinutes)}`;
+function formatSittings({ sittings, sittingMinutes, lastIsShorter }: Extract<PlayReason, { kind: "time-left" }>): string {
+  if (sittings === 1) return "one sitting";
+  const text = `${sittings} sittings of ${formatMinutes(sittingMinutes)}`;
+  return lastIsShorter ? `${text}, the last one shorter` : text;
+}
+
+/** Sums up the sittings that follow the ones on screen, or null when there are none. */
+export function describeMoreSittings(minutes: number[]): string | null {
+  if (!minutes.length) return null;
+  const [first] = minutes;
+  if (minutes.length === 1) return `Then one more of ${formatMinutes(first)}.`;
+  const last = minutes[minutes.length - 1];
+  const count = `Then ${minutes.length} more`;
+  if (last > first || minutes.slice(0, -1).some((value) => value !== first)) return `${count}.`;
+  return `${count} of ${formatMinutes(first)}${last < first ? ", the last one shorter" : ""}.`;
 }
 
 /** One short fact, for a scoring breakdown. */
@@ -49,7 +62,9 @@ export function describeReason(reason: PlayReason): string {
     case "finished":
       return reason.certain ? "Finished before" : "Probably finished before";
     case "time-left":
-      return `${formatHours(reason.hoursLeft)} to go, ${formatSittings(reason.sittings, reason.sittingMinutes)}`;
+      return `${formatHours(reason.hoursLeft)} to go, ${formatSittings(reason)}`;
+    case "plan-done":
+      return "Every planned sitting is done";
     case "past-usual-length":
       return `Played ${formatHours(reason.playedHours)}, usually takes ${formatHours(reason.hoursToBeat)}`;
     case "length-unknown":
@@ -87,7 +102,7 @@ export function describePick(pick: PlayPick): string {
   const sentences: string[] = [];
   if (length.kind === "time-left") {
     const time = `about ${formatHours(length.hoursLeft)}`;
-    const split = formatSittings(length.sittings, length.sittingMinutes);
+    const split = formatSittings(length);
     sentences.push(
       progress.kind === "not-started"
         ? `${opening}. It takes ${time}: ${split}.`
@@ -95,6 +110,8 @@ export function describePick(pick: PlayPick): string {
           ? `${opening}. A replay takes ${time}: ${split}.`
           : `${opening} and have ${time} left: ${split}.`,
     );
+  } else if (length.kind === "plan-done") {
+    sentences.push(`${opening}. You've done every sitting you planned.`);
   } else if (length.kind === "past-usual-length") {
     const usual = `it usually takes ${formatHours(length.hoursToBeat)} and you've played ${formatHours(length.playedHours)}`;
     sentences.push(`${opening}. You're past its usual length: ${usual}.`);

@@ -5,6 +5,7 @@ import {
   describePick,
   describeReason,
   hasKnownFacts,
+  orderForLead,
   pickAlternatives,
   PLAY_GROUP_LABELS,
   type PlayPick,
@@ -12,11 +13,20 @@ import {
 } from "@tracker/core";
 import GameCover from "@/components/GameCover";
 import { AskAssistant } from "@/ally/AskAssistant";
-import { FinishPlan, useFinishPlan } from "@/ally/FinishPlan";
-import { loadPlayLibrary, rankLibrary, setGameStatus, type LibraryGame, type PlayLibrary } from "@/ally/playNext";
+import { FinishPlan, loadPlans, unfinishedPlans, useFinishPlan } from "@/ally/FinishPlan";
+import {
+  loadPlayLibrary,
+  pickGame,
+  rankLibrary,
+  setGameStatus,
+  withPlans,
+  type LibraryGame,
+  type PlayLibrary,
+} from "@/ally/playNext";
 import { StartingPoint } from "@/ally/StartingPoint";
 import { TimePicker, useAvailableMinutes } from "@/ally/TimePicker";
 import { TranscriptPanel } from "@/ally/TranscriptPanel";
+import type { PlanRow } from "@/db";
 import { isTauri } from "@/desktop/bridge";
 
 const SKIPPED_KEY = "suggest.skipped";
@@ -97,28 +107,33 @@ function Scoring({ pick }: { pick: PlayPick }) {
         ))}
       </ul>
       <p className="text-zinc-600">
-        {pick.score} out of {max}. Games are ranked by this total, and ones we know nothing about come last.
+        {pick.score} out of {max}. Games are ranked by this total. Ones of unknown length come
+        later, and ones we know nothing about come last.
       </p>
     </div>
   );
 }
 
 export default function SuggestionsPage() {
-  const [library, setLibrary] = useState<PlayLibrary | null>(null);
+  const [stored, setStored] = useState<PlayLibrary | null>(null);
+  const [plans, setPlans] = useState<PlanRow[]>([]);
   const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState<string | null>(null);
   const [minutes, setMinutes] = useAvailableMinutes();
   const [includeFinished, setIncludeFinished] = useState(false);
   const [includeAbandoned, setIncludeAbandoned] = useState(false);
   const [skipped, setSkipped] = useState<string[]>(readSkipped);
-  const [chosenId, setChosenId] = useState<string | null>(null);
+  /** The game the person opened or planned; it stays on top until they move on. */
+  const [chosenIdentity, setChosenIdentity] = useState<string | null>(null);
   const [scoringOpen, setScoringOpen] = useState(false);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const moveFocus = useRef(false);
 
   const load = useCallback(async () => {
     try {
-      setLibrary(await loadPlayLibrary());
+      const [games, rows] = await Promise.all([loadPlayLibrary(), loadPlans()]);
+      setStored(games);
+      setPlans(rows);
       setNow(Date.now());
       setError(null);
     } catch (reason) {
@@ -130,6 +145,7 @@ export default function SuggestionsPage() {
     void load();
   }, [load]);
 
+  const library = useMemo(() => stored && withPlans(stored, plans), [stored, plans]);
   const { picks, leftOut } = useMemo(() => {
     if (!library) return { picks: [], leftOut: [] };
     const ranked = rankLibrary(library, {
@@ -139,23 +155,39 @@ export default function SuggestionsPage() {
       includeAbandoned,
       skipIds: skipped,
     });
-    // A game on top needs a reason to be there, so unknown games wait.
-    const known = ranked.picks.filter(hasKnownFacts);
-    const unknown = ranked.picks.filter((pick) => !hasKnownFacts(pick));
-    return { picks: [...known, ...unknown], leftOut: ranked.leftOut };
+    return { picks: orderForLead(ranked.picks), leftOut: ranked.leftOut };
   }, [library, now, minutes, includeFinished, includeAbandoned, skipped]);
 
-  const lead = picks.find((pick) => pick.id === chosenId) ?? picks[0] ?? null;
+  const chosen = useMemo(() => {
+    if (!library || !chosenIdentity) return null;
+    return (
+      picks.find((pick) => library.gameById.get(pick.id)?.item.identityId === chosenIdentity) ??
+      pickGame(library, chosenIdentity, { now, sittingMinutes: minutes })
+    );
+  }, [library, picks, chosenIdentity, now, minutes]);
+  const lead = chosen ?? picks[0] ?? null;
   const game = (lead && library?.gameById.get(lead.id)) || null;
   const alternatives = lead ? pickAlternatives(picks, lead.id) : [];
-  const onlyTitles = picks.length > 0 && !picks.some(hasKnownFacts);
+  const onlyTitles = !chosen && picks.length > 0 && !picks.some(hasKnownFacts);
   const skippedCount = leftOut.filter((entry) => entry.why === "skipped").length;
   const leftOutText = describeLeftOut(leftOut, (id) => library?.gameById.get(id)?.title ?? "Untitled game");
-  const plan = useFinishPlan(
-    onlyTitles ? null : game?.item.identityId ?? null,
-    lead?.minutesLeft ?? null,
-    minutes,
-  );
+  const shownIdentity = onlyTitles ? null : game?.item.identityId ?? null;
+  const plan = useFinishPlan({
+    identityId: shownIdentity,
+    pick: lead,
+    sittingMinutes: minutes,
+    plans,
+    onChange: (update) => {
+      // Planning a game is choosing it, so it doesn't make way for another one.
+      setChosenIdentity(shownIdentity);
+      setPlans(update);
+    },
+  });
+  const otherPlans = unfinishedPlans(plans).flatMap((row) => {
+    if (!library || row.identityId === shownIdentity) return [];
+    const planned = [...library.gameById.values()].find((entry) => entry.item.identityId === row.identityId);
+    return planned ? [{ row, game: planned }] : [];
+  });
 
   // The buttons that change the pick can disappear, so the new pick takes the focus.
   useEffect(() => {
@@ -166,22 +198,18 @@ export default function SuggestionsPage() {
 
   const show = (id: string) => {
     moveFocus.current = true;
-    setChosenId(id);
-  };
-  const changeTime = (next: number) => {
-    setMinutes(next);
-    setChosenId(null);
+    setChosenIdentity(library?.gameById.get(id)?.item.identityId ?? null);
   };
   const changeSkipped = (ids: string[]) => {
     moveFocus.current = true;
     setSkipped(ids);
     writeSkipped(ids);
-    setChosenId(null);
+    setChosenIdentity(null);
   };
   const changeStatus = async (games: LibraryGame[], status: "Playing" | "Beaten") => {
     try {
       for (const entry of games) await setGameStatus(entry, status);
-      if (status === "Beaten") setChosenId(null);
+      if (status === "Beaten") setChosenIdentity(null);
       await load();
     } catch (reason) {
       console.error("Could not change the status", reason);
@@ -248,7 +276,7 @@ export default function SuggestionsPage() {
                   className={`min-h-[44px] rounded-lg border border-emerald-700 px-4 font-semibold ${
                     plan.saved ? "text-emerald-700 dark:text-emerald-400" : "bg-emerald-700 text-white"
                   }`}
-                  disabled={!plan.ready || plan.saved != null}
+                  disabled={plan.saved != null}
                   onClick={() => void plan.save()}
                 >
                   {plan.saved ? "Plan saved" : "Save this plan"}
@@ -265,7 +293,7 @@ export default function SuggestionsPage() {
               <button
                 type="button"
                 className="min-h-[44px] rounded-lg border border-zinc-300 px-4 font-semibold"
-                onClick={() => changeSkipped([...skipped, lead.id])}
+                onClick={() => changeSkipped([...new Set([...skipped, lead.id])])}
               >
                 Not now, show another
               </button>
@@ -283,7 +311,12 @@ export default function SuggestionsPage() {
         </section>
 
         <div className="grid items-start gap-5 lg:grid-cols-[2fr_3fr]">
-          <FinishPlan key={game.id} plan={plan} onFinished={() => void changeStatus([game], "Beaten")} />
+          <FinishPlan
+            key={game.id}
+            plan={plan}
+            lengthKnown={!lead.signals.some((signal) => signal.reason.kind === "length-unknown")}
+            onFinished={() => void changeStatus([game], "Beaten")}
+          />
           {alternatives.length > 0 ? (
             <section aria-label="Other good picks" className="flex min-w-0 flex-col gap-3">
               <h3 className="text-lg font-semibold">Or one of these</h3>
@@ -323,13 +356,33 @@ export default function SuggestionsPage() {
     <div className="flex flex-col gap-5">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <h1 className="text-2xl font-semibold">What should I play next?</h1>
-        {lead && !onlyTitles ? <TimePicker minutes={minutes} onChange={changeTime} /> : null}
+        {lead && !onlyTitles ? <TimePicker minutes={minutes} onChange={setMinutes} /> : null}
       </header>
 
       {error ? (
         <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">
           {error}
         </p>
+      ) : null}
+      {otherPlans.length > 0 ? (
+        <section aria-label="Saved plans" className="flex flex-col gap-2">
+          <h2 className="text-lg font-semibold">Your saved plans</h2>
+          <div className="flex flex-wrap gap-2">
+            {otherPlans.map(({ row, game: planned }) => (
+              <button
+                key={row.identityId}
+                type="button"
+                className="card flex min-h-[44px] flex-wrap items-baseline gap-x-3 !px-4 !py-2 text-left hover:!border-emerald-700"
+                onClick={() => show(planned.id)}
+              >
+                <span className="break-words font-semibold">{planned.title}</span>
+                <span className="text-sm text-zinc-600">
+                  {row.doneCount} of {row.steps.length} {row.steps.length === 1 ? "sitting" : "sittings"} done
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
       ) : null}
       {content}
 

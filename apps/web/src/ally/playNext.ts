@@ -3,11 +3,12 @@ import {
   type Identity,
   type LibraryItem,
   type PlayCandidate,
+  type PlayPick,
   type RankOptions,
   type RankResult,
   type Status,
 } from "@tracker/core";
-import { db } from "@/db";
+import { db, type PlanRow } from "@/db";
 
 export type LibraryGame = { id: string; title: string; identity?: Identity; item: LibraryItem };
 export type PlayLibrary = { candidates: PlayCandidate[]; gameById: Map<string, LibraryGame> };
@@ -88,6 +89,40 @@ export function rankLibrary(library: PlayLibrary, options: RankOptions): RankRes
     return true;
   };
   return { picks: picks.filter(once), leftOut: leftOut.filter(once) };
+}
+
+/** Adds the saved plans, so sittings ticked off count as played. */
+export function withPlans(library: PlayLibrary, plans: PlanRow[]): PlayLibrary {
+  if (!plans.length) return library;
+  const planByIdentity = new Map(
+    plans.map(({ identityId, steps }) => {
+      const sum = (done: boolean) =>
+        steps.reduce((total, step) => (step.done === done ? total + step.minutes : total), 0);
+      return [identityId, { doneMinutes: sum(true), leftMinutes: sum(false) }] as const;
+    }),
+  );
+  const candidates = library.candidates.map((candidate) => {
+    const identityId = library.gameById.get(candidate.id)?.item.identityId;
+    const plan = identityId ? planByIdentity.get(identityId) : undefined;
+    return plan ? { ...candidate, plan } : candidate;
+  });
+  return { ...library, candidates };
+}
+
+/** Rates one game the person asked for by name, whatever would keep it out of the ranking. */
+export function pickGame(
+  library: PlayLibrary,
+  identityId: string,
+  options: Pick<RankOptions, "now" | "sittingMinutes">,
+): PlayPick | null {
+  const candidates = library.candidates
+    .filter((candidate) => library.gameById.get(candidate.id)?.item.identityId === identityId)
+    .map((candidate) => (candidate.status === "Wishlist" ? { ...candidate, status: "Owned" } : candidate));
+  const { picks } = rankLibrary(
+    { ...library, candidates },
+    { ...options, includeFinished: true, includeAbandoned: true },
+  );
+  return picks[0] ?? null;
 }
 
 /** Changes a game's status, along with any copy the same person is also playing. */

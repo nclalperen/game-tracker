@@ -48,7 +48,7 @@ test("an unusable AI reply leaves the app's own ranking with reasons", async ({ 
 
   await expect(answers(page)).toHaveCount(3);
   await expect(answers(page).nth(0)).toContainText("Current Game");
-  await expect(answers(page).nth(0)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h.");
+  await expect(answers(page).nth(0)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h, the last one shorter.");
   await expect(answers(page).nth(1)).toContainText("Short Backlog");
   await expect(answers(page).nth(2)).toContainText("Long Backlog");
   await expect(page.getByText("this is the app's own ranking")).toBeVisible();
