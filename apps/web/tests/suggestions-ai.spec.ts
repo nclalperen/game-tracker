@@ -1,14 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-
-type Game = {
-  id: string;
-  title: string;
-  status: string;
-  hoursToBeat?: number;
-  critic?: number;
-  playedMinutes?: number;
-  daysAgo?: number;
-};
+import { openSuggestions, type Game } from "./suggestions-library";
 
 const LIBRARY: Game[] = [
   { id: "beaten", title: "Beaten Classic", status: "Beaten", critic: 98, hoursToBeat: 5 },
@@ -18,9 +9,9 @@ const LIBRARY: Game[] = [
   { id: "current", title: "Current Game", status: "Playing", critic: 85, hoursToBeat: 13, playedMinutes: 570, daysAgo: 3 },
 ];
 
-/** Opens Suggestions as if in the desktop app, with a stand-in for Ally. */
-async function openWithAlly(page: Page, games: Game[], ally: { reply?: string; error?: string }) {
-  await page.addInitScript((ally) => {
+/** Opens Suggestions as if in the desktop app, with a stand-in for the AI. */
+async function openWithAI(page: Page, games: Game[], ai: { reply?: string; error?: string }) {
+  await page.addInitScript((ai) => {
     const w = window as any;
     w.__sent = [];
     w.__TAURI_INTERNALS__ = {
@@ -28,76 +19,53 @@ async function openWithAlly(page: Page, games: Game[], ally: { reply?: string; e
       invoke: async (command: string, args: any) => {
         if (command !== "ally_chat_cmd") return null;
         w.__sent.push(JSON.parse(args.message));
-        if (ally.error) throw new Error(ally.error);
-        return ally.reply;
+        if (ai.error) throw new Error(ai.error);
+        return ai.reply;
       },
     };
-    window.localStorage.setItem("seeded-v2", "1");
-  }, ally);
-
-  await page.goto("/");
-  await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
-  // The heading can appear before the app has created its database.
-  await expect
-    .poll(() => page.evaluate(async () => (await indexedDB.databases()).map((info) => info.name)))
-    .toContain("game-tracker");
-  await page.evaluate(async (games) => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open("game-tracker");
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    });
-    const tx = db.transaction(["identities", "library"], "readwrite");
-    for (const game of games) {
-      tx.objectStore("identities").put({
-        id: `id-${game.id}`,
-        title: game.title,
-        platform: "PC",
-        ttbMedianMainH: game.hoursToBeat,
-        ocScore: game.critic,
-      });
-      tx.objectStore("library").put({
-        id: game.id,
-        identityId: `id-${game.id}`,
-        memberId: "everyone",
-        status: game.status,
-        playtimeForeverMin: game.playedMinutes,
-        lastPlayedAtISO:
-          game.daysAgo == null ? null : new Date(Date.now() - game.daysAgo * 86_400_000).toISOString(),
-      });
-    }
-    await new Promise<void>((resolve, reject) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
-    db.close();
-  }, games);
-  await page.goto("/suggestions");
-  await expect(page.getByRole("article").first()).toBeVisible();
+  }, ai);
+  await openSuggestions(page, games);
 }
 
-const articles = (page: Page) => page.getByRole("article");
+async function ask(page: Page) {
+  await page.getByText("Ask an AI about your games").click();
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(answers(page).first()).toBeVisible();
+}
+
+const answers = (page: Page) => page.getByRole("list", { name: "Answer" }).getByRole("listitem");
+const topPick = (page: Page) => page.getByRole("region", { name: "Top pick" });
+
+test("nothing is sent to the AI until the person asks", async ({ page }) => {
+  await openWithAI(page, LIBRARY, { reply: "no" });
+  await expect(topPick(page)).toContainText("Current Game");
+  expect(await page.evaluate(() => (window as any).__sent.length)).toBe(0);
+});
 
 test("an unusable AI reply leaves the app's own ranking with reasons", async ({ page }) => {
-  await openWithAlly(page, LIBRARY, { reply: "Sorry, I had trouble with that." });
+  await openWithAI(page, LIBRARY, { reply: "Sorry, I had trouble with that." });
+  await ask(page);
 
-  await expect(articles(page)).toHaveCount(3);
-  await expect(articles(page).nth(0)).toContainText("Current Game");
-  await expect(articles(page).nth(0)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h.");
-  await expect(articles(page).nth(1)).toContainText("Short Backlog");
-  await expect(articles(page).nth(2)).toContainText("Long Backlog");
+  await expect(answers(page)).toHaveCount(3);
+  await expect(answers(page).nth(0)).toContainText("Current Game");
+  await expect(answers(page).nth(0)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h.");
+  await expect(answers(page).nth(1)).toContainText("Short Backlog");
+  await expect(answers(page).nth(2)).toContainText("Long Backlog");
   await expect(page.getByText("this is the app's own ranking")).toBeVisible();
 });
 
-test("suggestions still work when Ally is not installed", async ({ page }) => {
-  await openWithAlly(page, LIBRARY, { error: "Ally sidecar not found" });
+test("having no AI installed is normal: the page and the answer still work", async ({ page }) => {
+  await openWithAI(page, LIBRARY, { error: "not installed" });
+  await expect(topPick(page)).toContainText("Current Game");
 
-  await expect(articles(page)).toHaveCount(3);
-  await expect(page.getByText("Ally isn't available")).toBeVisible();
+  await ask(page);
+  await expect(answers(page)).toHaveCount(3);
+  await expect(page.getByText("No AI answered on this computer")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("AI can reorder the picks but not add finished or invented games", async ({ page }) => {
-  await openWithAlly(page, LIBRARY, {
+  await openWithAI(page, LIBRARY, {
     reply: JSON.stringify({
       results: [
         { id: "beaten", rank: 1, reason: "A classic" },
@@ -107,11 +75,15 @@ test("AI can reorder the picks but not add finished or invented games", async ({
       ],
     }),
   });
+  await ask(page);
 
-  await expect(articles(page)).toHaveCount(2);
-  await expect(articles(page).nth(0)).toContainText("Short Backlog");
-  await expect(articles(page).nth(0)).toContainText("Done in one evening");
-  await expect(articles(page).nth(1)).toContainText("Current Game");
+  await expect(answers(page)).toHaveCount(2);
+  await expect(answers(page).nth(0)).toContainText("Short Backlog");
+  await expect(answers(page).nth(0)).toContainText("Done in one evening");
+  await expect(answers(page).nth(1)).toContainText("Current Game");
+
+  await page.getByRole("button", { name: "Show Short Backlog" }).click();
+  await expect(topPick(page)).toContainText("Short Backlog");
 });
 
 test("AI is offered the best 50 games, whatever their order in the library", async ({ page }) => {
@@ -122,9 +94,10 @@ test("AI is offered the best 50 games, whatever their order in the library", asy
     critic: 60,
     hoursToBeat: 50,
   }));
-  await openWithAlly(page, [...filler, ...LIBRARY.map((game) => ({ ...game, id: `z-${game.id}` }))], {
+  await openWithAI(page, [...filler, ...LIBRARY.map((game) => ({ ...game, id: `z-${game.id}` }))], {
     reply: "no",
   });
+  await ask(page);
 
   const offered: string[] = await page.evaluate(() => (window as any).__sent[0].candidates.map((c: any) => c.id));
   expect(offered).toHaveLength(50);

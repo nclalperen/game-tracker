@@ -182,10 +182,9 @@ export async function rankWithAI(
   candidates: AICandidate[],
   opts: AISuggestOptions = {},
   sessionId?: string,
-  lookupCandidates?: AICandidate[],
 ): Promise<AIRankedResponse> {
   const mode = opts.mode ?? "coach";
-  const ranking = rankCandidates(lookupCandidates ?? candidates, { ...opts, mode });
+  const ranking = rankCandidates(candidates, { ...opts, mode });
   if (!ranking.ordered.length) {
     return {
       results: [],
@@ -240,7 +239,7 @@ export async function rankWithAI(
   } catch (error) {
     return {
       results: topUp([], ranking),
-      warning: withNote("Ally isn't available, so this is the app's own ranking."),
+      warning: withNote("No AI answered on this computer, so this is the app's own ranking."),
       rawText: error instanceof Error ? error.message : String(error),
       parsed: null,
     };
@@ -258,7 +257,7 @@ export async function rankWithAI(
   if (listed.length) {
     return {
       results: topUp(listed, ranking),
-      warning: withNote("Ally only named some games, so the rest of the list is the app's own ranking."),
+      warning: withNote("The AI only named some games, so the rest of the list is the app's own ranking."),
       rawText,
       parsed: null,
     };
@@ -276,7 +275,7 @@ export async function rankWithAI(
 
   return {
     results: topUp([], ranking),
-    warning: withNote("Ally's reply couldn't be used, so this is the app's own ranking."),
+    warning: withNote("The AI's reply couldn't be used, so this is the app's own ranking."),
     rawText,
     parsed: null,
   };
