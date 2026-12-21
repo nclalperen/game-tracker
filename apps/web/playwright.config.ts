@@ -18,7 +18,7 @@ export default defineConfig({
     video: "retain-on-failure",
   },
   webServer: {
-    command: `pnpm dev -- --host 127.0.0.1 --port ${PORT} --strictPort`,
+    command: `pnpm exec vite --host 127.0.0.1 --port ${PORT} --strictPort`,
     cwd: __dirname,
     url: `http://127.0.0.1:${PORT}`,
     reuseExistingServer: !process.env.CI,
