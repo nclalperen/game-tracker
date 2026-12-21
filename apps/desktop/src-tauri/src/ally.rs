@@ -290,8 +290,24 @@ pub fn ally_data_dir_path() -> PathBuf {
   ally_data_dir()
 }
 
+/// Accepts one plain file or folder name. These values come from the web view, and
+/// `Path::join` would otherwise let an absolute path or `..` reach any file of the user.
+fn checked_name(name: &str) -> Result<&str, String> {
+  let allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ');
+  let plain = !name.is_empty()
+    && name.len() <= 100
+    && name.chars().all(allowed)
+    && !name.starts_with(['.', '-', ' '])
+    && !name.ends_with(['.', ' ']);
+  if plain { Ok(name) } else { Err(format!("invalid name: {name:?}")) }
+}
+
 pub fn ally_write_file(label: &str, filename: &str, contents: &str) -> Result<usize, String> {
-  let dir = ally_data_dir().join(label);
+  write_file_in(&ally_data_dir(), label, filename, contents)
+}
+
+fn write_file_in(root: &Path, label: &str, filename: &str, contents: &str) -> Result<usize, String> {
+  let (dir, filename) = (root.join(checked_name(label)?), checked_name(filename)?);
   fs::create_dir_all(&dir)
     .map_err(|e| format!("failed to create ally data dir {} :: {}", dir.display(), e))?;
   let path = dir.join(filename);
@@ -304,13 +320,14 @@ pub fn ally_write_file(label: &str, filename: &str, contents: &str) -> Result<us
 }
 
 pub fn ally_embed(app: &tauri::AppHandle, label: &str) -> Result<String, String> {
+  let label = checked_name(label)?;
   let dir = ally_data_dir().join(label);
   let dir_str = dir.to_string_lossy().to_string();
   exec_with_stdin(app, &["embed", &dir_str, label], None, Duration::from_secs(60))
 }
 
 pub fn ally_start_rag(app: &tauri::AppHandle, label: &str) -> Result<String, String> {
-  exec_with_stdin(app, &["start_rag", label], None, Duration::from_secs(30))
+  exec_with_stdin(app, &["start_rag", checked_name(label)?], None, Duration::from_secs(30))
 }
 
 pub fn ally_chat(
@@ -325,4 +342,25 @@ pub fn ally_chat(
   }
   args.push("--stdin");
   exec_with_stdin(app, &args, Some(message), Duration::from_secs(60))
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn writes_only_inside_the_data_folder() {
+    let root = env::temp_dir().join(format!("gametracker-ally-{}", std::process::id()));
+    assert_eq!(write_file_in(&root, "my_library", "library.json", "{}"), Ok(2));
+    assert_eq!(fs::read_to_string(root.join("my_library").join("library.json")).unwrap(), "{}");
+
+    let outside = root.with_extension("escaped");
+    let absolute = outside.to_string_lossy().to_string();
+    for bad in ["..", "../x", r"..\x", "a/b", r"a\b", "", ".env", "-rf", "x:stream", "C:x", "x.", &absolute] {
+      assert!(write_file_in(&root, bad, "a.json", "x").is_err(), "label {bad:?}");
+      assert!(write_file_in(&root, "my_library", bad, "x").is_err(), "file {bad:?}");
+    }
+    assert!(!outside.exists());
+    fs::remove_dir_all(&root).unwrap();
+  }
 }
