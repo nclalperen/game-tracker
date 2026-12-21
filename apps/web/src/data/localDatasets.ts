@@ -1,4 +1,5 @@
 import { normalizeTitleKey } from "@/utils/normalize";
+import { fetchDataset } from "./fetchDataset";
 import { pickHours, type HltbIndex, type HltbValue } from "./hltbIndex";
 
 const HLTB_INDEX_URL = "/hookdata/hltb.index.json";
@@ -8,11 +9,9 @@ let hltbLoadPromise: Promise<Map<string, HltbValue>> | null = null;
 function loadHltbIndex(): Promise<Map<string, HltbValue>> {
   if (!hltbLoadPromise) {
     hltbLoadPromise = (async () => {
-      const resp = await fetch(HLTB_INDEX_URL);
-      if (!resp.ok) throw new Error(`Failed to load ${HLTB_INDEX_URL} (${resp.status})`);
-      const index = (await resp.json()) as HltbIndex;
+      const index = await fetchDataset<HltbIndex>(HLTB_INDEX_URL);
       // A Map, because a plain object also answers to names like "constructor".
-      return new Map(Object.entries(index.titles));
+      return new Map(Object.entries(index?.titles ?? {}));
     })().catch((err) => {
       hltbLoadPromise = null; // let the next lookup try again
       throw err;

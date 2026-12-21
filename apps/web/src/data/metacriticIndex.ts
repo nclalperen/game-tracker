@@ -1,4 +1,5 @@
 import { canonicalPlatform, normalizeTitle } from "@tracker/core";
+import { fetchDataset } from "./fetchDataset";
 
 export type MCEntry = {
   score: number;
@@ -37,20 +38,14 @@ function remember(key: string, value: MCEntry) {
   }
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const resp = await fetch(url, { cache: "force-cache" });
-  if (!resp.ok) {
-    throw new Error(`Failed to load ${url} (${resp.status})`);
-  }
-  return (await resp.json()) as T;
-}
-
 async function ensureManifest(): Promise<IndexPayload> {
   if (!manifestPromise) {
-    manifestPromise = fetchJson<IndexPayload>(INDEX_URL).catch((err) => {
-      manifestPromise = null;
-      throw err;
-    });
+    manifestPromise = fetchDataset<IndexPayload>(INDEX_URL)
+      .then((manifest) => manifest ?? { version: 0, generatedAt: "", count: 0 })
+      .catch((err) => {
+        manifestPromise = null;
+        throw err;
+      });
   }
   return manifestPromise;
 }
@@ -66,10 +61,12 @@ async function ensureShard(bucket: string, file: string): Promise<Record<string,
   if (!shardPromises.has(bucket)) {
     shardPromises.set(
       bucket,
-      fetchJson<Record<string, MCEntry>>(resolveShardPath(file)).catch((err) => {
-        shardPromises.delete(bucket);
-        throw err;
-      }),
+      fetchDataset<Record<string, MCEntry>>(resolveShardPath(file))
+        .then((shard) => shard ?? {})
+        .catch((err) => {
+          shardPromises.delete(bucket);
+          throw err;
+        }),
     );
   }
   return shardPromises.get(bucket)!;
