@@ -25,7 +25,7 @@ type Candidate = {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT = path.resolve(__dirname, "..");
-const INPUT = path.resolve(ROOT, "apps/web/public/hookdata/games.csv");
+const INPUT = path.resolve(ROOT, "scripts/data/games.csv");
 const OUTPUT = path.resolve(ROOT, "apps/web/public/hookdata/metacritic.index.json");
 
 function parseYear(value: string | undefined): number | undefined {
@@ -194,7 +194,7 @@ async function main() {
 
   const dir = path.dirname(OUTPUT);
   await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(OUTPUT, JSON.stringify(payload, null, 2), "utf8");
+  await fs.writeFile(OUTPUT, JSON.stringify(payload), "utf8");
 
   const stats = await fs.stat(OUTPUT);
   const sizeKb = (stats.size / 1024).toFixed(1);
