@@ -7,7 +7,7 @@
     "build": "pnpm -r build",
     "dev:web": "pnpm --filter @tracker/core build && pnpm -C apps/web dev",
     "build:web": "pnpm --filter @tracker/web... build",
-    "build:vendor": "tsx scripts/build-mc-index.ts",
+    "build:vendor": "tsx scripts/build-mc-index.ts && tsx scripts/build-hltb-index.ts",
     "desktop:bundle": "pnpm --filter @tracker/core build && pnpm -C apps/desktop tauri build",
     "desktop:dev": "pnpm --filter @tracker/core build && pnpm -C apps/desktop tauri dev",
     "test": "pnpm -r test",

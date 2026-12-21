@@ -74,9 +74,6 @@ importers:
       dompurify:
         specifier: ^3.5.2
         version: 3.5.2
-      papaparse:
-        specifier: ^5.7.2
-        version: 5.7.2
       react:
         specifier: ^18.3.1
         version: 18.3.1
@@ -96,9 +93,6 @@ importers:
       '@types/node':
         specifier: ^24.19.5
         version: 24.19.5
-      '@types/papaparse':
-        specifier: ^5.5.3
-        version: 5.5.3
       '@types/react':
         specifier: ^18.3.33
         version: 18.3.33
@@ -913,9 +907,6 @@ packages:
   '@types/node@24.19.5':
     resolution: {integrity: sha512-ec/rFZqAUZi/EC7ULlCz+5PA1LhVyJRuKosNWxIwxqmTBl2s3HrNfHePxJboPKzzjPl4POoSp1b0bSyrjz2sRQ==}
 
-  '@types/papaparse@5.5.3':
-    resolution: {integrity: sha512-sIPjMQNgLRk4ZaZHRDv89N9h3017DEVqSLqwjbkvh5Jdv+hgotdaT2U/wRSDbNCqWKOFm8pPWYPBJe3UaxV2mQ==}
-
   '@types/prop-types@15.7.15':
     resolution: {integrity: sha512-F6bEyamV9jKGAFBEmlQnesRPGOQqS2+Uwi0Em15xenOxHaf2hv6L8YCVn3rPdPJOiJfPiCnLIRyvwVaqMY3MIw==}
 
@@ -1473,9 +1464,6 @@ packages:
   p-locate@5.0.0:
     resolution: {integrity: sha512-LaNjtRWUBY++zB5nE/NwcaoMylSPk+S+ZHNB1TzdbMJMny6dynpAGt7X/tl/QYq3TIeE6nxHppbo2LGymrG5Pw==}
     engines: {node: '>=10'}
-
-  papaparse@5.7.2:
-    resolution: {integrity: sha512-yRPSoKeuvndaxIyK7YYBQ0ZA9OvF7DkDIH4PYB5Ro7lUi3nB8hQhqELHlJ1DwyrTa25jORyhyiG0OsN1RbBdhA==}
 
   path-exists@4.0.0:
     resolution: {integrity: sha512-ak9Qy5Q7jYb2Wwcey5Fpvg2KoAc/ZIhLSLOSBmRmygPsGwkVVt0fZa0qrtMz+m6tJTAHfZQ8FnmB4MG4LWy7/w==}
@@ -2432,10 +2420,6 @@ snapshots:
     dependencies:
       undici-types: 7.24.6
 
-  '@types/papaparse@5.5.3':
-    dependencies:
-      '@types/node': 24.19.5
-
   '@types/prop-types@15.7.15': {}
 
   '@types/react-dom@18.3.7(@types/react@18.3.33)':
@@ -3061,8 +3045,6 @@ snapshots:
   p-locate@5.0.0:
     dependencies:
       p-limit: 3.1.0
-
-  papaparse@5.7.2: {}
 
   path-exists@4.0.0: {}
 
