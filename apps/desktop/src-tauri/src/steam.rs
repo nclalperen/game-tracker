@@ -61,8 +61,11 @@ pub enum SteamError {
 }
 
 impl From<reqwest::Error> for SteamError {
+  /// The request URL holds the Steam key and these messages reach the screen, the
+  /// saved logs and the diagnostics archive, so the URL is always left out.
   fn from(err: reqwest::Error) -> Self {
-    SteamError::Http(err.to_string())
+    let err = err.without_url();
+    if err.is_decode() { SteamError::Parse(err.to_string()) } else { SteamError::Http(err.to_string()) }
   }
 }
 
@@ -343,7 +346,7 @@ fn api_get<T: DeserializeOwned>(path: &str, query: &[(&str, String)]) -> SteamRe
     .query(query)
     .send()?
     .error_for_status()?;
-  response.json().map_err(|e| SteamError::Parse(e.to_string()))
+  Ok(response.json()?)
 }
 
 fn wishlist_from_api(steamid: &str, region: &str, language: &str) -> SteamResult<Vec<WishlistRow>> {
@@ -528,7 +531,7 @@ fn store_get(path: &str, query: &[(&str, String)]) -> SteamResult<Value> {
     .query(query)
     .send()?
     .error_for_status()?;
-  response.json().map_err(|e| SteamError::Parse(e.to_string()))
+  Ok(response.json()?)
 }
 
 pub fn resolve_vanity(vanity: &str) -> SteamResult<String> {
@@ -1477,6 +1480,15 @@ pub fn scan_manifests() -> SteamResult<Vec<InstallInfo>> {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn errors_never_contain_the_api_key() {
+    // A closed port on this machine, so the request fails without leaving it.
+    let request = CLIENT.get("http://127.0.0.1:1/api").query(&[("key", "SECRETKEY"), ("steamid", "1")]);
+    let error = SteamError::from(request.send().unwrap_err()).to_string();
+    assert!(!error.contains("SECRETKEY"), "{error}");
+  }
+
   use serde_json::json;
 
   const LIBRARIES: &str = r#"
