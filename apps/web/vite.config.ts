@@ -13,25 +13,4 @@ export default defineConfig({
     port: 5173,
     strictPort: true, // don't auto-switch to 5174
   },
-  build: {
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes("/apis/rawg") || id.includes("/data/rawg") || id.includes("/deals/derive")) {
-            return "rawg";
-          }
-          if (id.includes("dexie") || id.includes("/src/db")) {
-            return "dexie";
-          }
-          if (id.includes("/ally/") || id.includes("/desktop/ally")) {
-            return "ally";
-          }
-          if (id.includes("/components/details")) {
-            return "details";
-          }
-          return undefined;
-        },
-      },
-    },
-  },
 });
