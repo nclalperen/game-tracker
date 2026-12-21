@@ -1,4 +1,4 @@
-import type { PlayGroup, PlayPick, PlayReason, SignalKey } from "./suggest";
+import type { LeftOut, LeftOutWhy, PlayGroup, PlayPick, PlayReason, SignalKey } from "./suggest";
 
 /** English wording for the ranker's structured reasons. */
 const GOOD_CRITIC_SCORE = 80;
@@ -110,4 +110,26 @@ export function describePick(pick: PlayPick): string {
     sentences.push("It's already installed.");
   }
   return sentences.join(" ");
+}
+
+const LEFT_OUT_WORDS: Partial<Record<LeftOutWhy, string>> = {
+  finished: "finished",
+  "probably-finished": "probably finished",
+  abandoned: "abandoned",
+};
+const MAX_TITLES_PER_REASON = 3;
+
+/**
+ * Names the games held back until the person asks for them, or counts them when
+ * there are many. Wishlist, skipped and filtered games are not mentioned.
+ */
+export function describeLeftOut(leftOut: LeftOut[], titleOf: (id: string) => string): string | null {
+  const parts: string[] = [];
+  for (const [why, word] of Object.entries(LEFT_OUT_WORDS)) {
+    const games = leftOut.filter((entry) => entry.why === why);
+    if (!games.length) continue;
+    if (games.length > MAX_TITLES_PER_REASON) parts.push(`${games.length} ${word} games`);
+    else parts.push(...games.map((entry) => `${titleOf(entry.id)} (${word})`));
+  }
+  return parts.length ? `Left out unless you ask: ${parts.join(", ")}.` : null;
 }

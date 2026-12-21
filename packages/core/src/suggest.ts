@@ -315,4 +315,40 @@ export function rankPlayNext(candidates: PlayCandidate[], options: RankOptions):
   return { picks: rated.map(({ pick: { exact: _exact, ...pick } }) => pick), leftOut };
 }
 
+/** False when nothing is known about a game beyond its title, so there is no reason to give. */
+export function hasKnownFacts(pick: PlayPick): boolean {
+  return pick.signals.some(
+    ({ reason }) =>
+      reason.kind === "last-played" ||
+      reason.kind === "started" ||
+      reason.kind === "time-left" ||
+      reason.kind === "past-usual-length" ||
+      reason.kind === "critic-score",
+  );
+}
+
+/**
+ * Picks to show beside the lead, chosen to differ from it: a game to keep going
+ * with, then the best of each other group, then whatever ranks next. The result
+ * keeps the ranking's order.
+ */
+export function pickAlternatives(picks: PlayPick[], leadId: string, count = 3): PlayPick[] {
+  const lead = picks.find((pick) => pick.id === leadId);
+  const rest = picks.filter((pick) => pick.id !== leadId);
+  const chosen = new Set<PlayPick>();
+  const seen = new Set<PlayGroup>(lead ? [lead.group] : []);
+  const byGroup = [...rest.filter((pick) => pick.group === "keep-going"), ...rest];
+  for (const pick of byGroup) {
+    if (chosen.size >= count) break;
+    if (seen.has(pick.group)) continue;
+    seen.add(pick.group);
+    chosen.add(pick);
+  }
+  for (const pick of rest) {
+    if (chosen.size >= count) break;
+    chosen.add(pick);
+  }
+  return rest.filter((pick) => chosen.has(pick));
+}
+
 export * from "./suggestText";

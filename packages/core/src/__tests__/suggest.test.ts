@@ -1,5 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { describePick, describeReason, rankPlayNext, type PlayCandidate, type RankOptions } from "../suggest";
+import {
+  describeLeftOut,
+  describePick,
+  describeReason,
+  hasKnownFacts,
+  pickAlternatives,
+  rankPlayNext,
+  type LeftOut,
+  type PlayCandidate,
+  type PlayGroup,
+  type PlayPick,
+  type RankOptions,
+} from "../suggest";
 
 const NOW = Date.UTC(2026, 11, 21, 20);
 const daysAgo = (days: number) => new Date(NOW - days * 86_400_000).toISOString();
@@ -209,6 +221,64 @@ describe("rankPlayNext: scores and reasons", () => {
   });
 });
 
+describe("hasKnownFacts", () => {
+  const known = (game: Partial<PlayCandidate>) => hasKnownFacts(rank([{ id: "g", ...game }]).picks[0]);
+
+  it("needs more than a title, a status or an install", () => {
+    expect(known({})).toBe(false);
+    expect(known({ title: "Only a name", status: "Backlog", installed: true, tags: ["RPG"] })).toBe(false);
+  });
+
+  it("accepts a length, a score or any sign of play", () => {
+    expect(known({ hoursToBeat: 8 })).toBe(true);
+    expect(known({ criticScore: 60 })).toBe(true);
+    expect(known({ status: "Playing" })).toBe(true);
+    expect(known({ playedMinutes: 90 })).toBe(true);
+  });
+});
+
+describe("pickAlternatives", () => {
+  const pick = (id: string, group: PlayGroup): PlayPick => ({
+    id,
+    group,
+    score: 0,
+    signals: [],
+    minutesLeft: null,
+    sittingsLeft: null,
+  });
+  const others = (picks: PlayPick[], leadId: string, count?: number) =>
+    pickAlternatives(picks, leadId, count).map((p) => p.id);
+
+  it("offers a game to keep going with, however low it ranks", () => {
+    const picks = [
+      pick("a", "start-fresh"),
+      pick("b", "start-fresh"),
+      pick("c", "start-fresh"),
+      pick("d", "start-fresh"),
+      pick("e", "keep-going"),
+    ];
+    expect(others(picks, "a")).toEqual(["b", "c", "e"]);
+    expect(others(picks, "a", 1)).toEqual(["e"]);
+  });
+
+  it("covers the other groups before repeating the lead's", () => {
+    const picks = [
+      pick("a", "keep-going"),
+      pick("b", "keep-going"),
+      pick("c", "keep-going"),
+      pick("d", "start-fresh"),
+      pick("e", "pick-back-up"),
+    ];
+    expect(others(picks, "a")).toEqual(["b", "d", "e"]);
+  });
+
+  it("copes with small lists and an unknown lead", () => {
+    expect(others([pick("a", "start-fresh")], "a")).toEqual([]);
+    expect(others([], "a")).toEqual([]);
+    expect(others([pick("a", "start-fresh")], "gone")).toEqual(["a"]);
+  });
+});
+
 describe("wording", () => {
   const text = (game: Omit<PlayCandidate, "id">, options?: Partial<RankOptions>) =>
     describePick(rank([{ id: "g", ...game }], options).picks[0]);
@@ -229,6 +299,19 @@ describe("wording", () => {
     expect(
       text({ status: "Playing", playedMinutes: 5400, hoursToBeat: 20, lastPlayedISO: daysAgo(1), installed: true }),
     ).toBe("You played it yesterday. You're past its usual length: it usually takes 20 h and you've played 90 h. It's already installed.");
+  });
+
+  it("names a few games that were left out, and counts many", () => {
+    const titleOf = (id: string) => `Game ${id}`;
+    const finished = (count: number): LeftOut[] =>
+      Array.from({ length: count }, (_, n) => ({ id: String(n + 1), why: "finished" }));
+    expect(describeLeftOut([...finished(2), { id: "9", why: "probably-finished" }], titleOf)).toBe(
+      "Left out unless you ask: Game 1 (finished), Game 2 (finished), Game 9 (probably finished).",
+    );
+    expect(describeLeftOut([...finished(4), { id: "9", why: "abandoned" }], titleOf)).toBe(
+      "Left out unless you ask: 4 finished games, Game 9 (abandoned).",
+    );
+    expect(describeLeftOut([{ id: "9", why: "wishlist" }, { id: "8", why: "skipped" }], titleOf)).toBeNull();
   });
 
   it("uses plain characters only", () => {
