@@ -29,6 +29,10 @@ windows = { version = "0.54", features = [
 ] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
+# Saves API keys in the Windows Credential Manager.
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
+
 # Optional local LLM runtime (feature-gated). Leaving it commented keeps default builds unchanged.
 # Enable with: cargo build --features local-llm
 # llama_cpp = { version = "0.3", optional = true }

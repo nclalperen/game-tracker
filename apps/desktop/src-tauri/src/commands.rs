@@ -36,6 +36,7 @@ use crate::steam::{
 };
 
 use crate::error::CommandError;
+use crate::secrets::{self, Provider};
 use crate::ollama::{self, OllamaStatus, OLLAMA_URL};
 use crate::sessions;
 use tauri::Manager;
@@ -222,10 +223,11 @@ struct SteamAppResult {
 
 /// Plain commands run on the main thread, so a slow request would freeze the window.
 /// The blocking HTTP client also must not run on the async runtime's own threads.
-async fn run_blocking<T, F>(work: F) -> Result<T, String>
+async fn run_blocking<T, E, F>(work: F) -> Result<T, E>
 where
   T: Send + 'static,
-  F: FnOnce() -> Result<T, String> + Send + 'static,
+  E: From<String> + Send + 'static,
+  F: FnOnce() -> Result<T, E> + Send + 'static,
 {
   tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
@@ -663,7 +665,7 @@ fn rapid_get_json(url: &str, headers: &header::HeaderMap) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub async fn get_opencritic_score(title: String) -> Result<Option<f32>, String> {
+pub async fn get_opencritic_score(title: String) -> Result<Option<f32>, CommandError> {
   run_blocking(move || {
     // One lookup at a time: they share a cache file and a strict rate limit.
     static LOOKUP: Mutex<()> = Mutex::new(());
@@ -673,8 +675,7 @@ pub async fn get_opencritic_score(title: String) -> Result<Option<f32>, String> 
       return Ok(None);
     }
 
-    let api_key = std::env::var("OPENCRITIC_API_KEY")
-      .map_err(|_| "OPENCRITIC_API_KEY is not set".to_string())?;
+    let api_key = secrets::require(Provider::Opencritic)?;
     let host = std::env::var("OPENCRITIC_HOST")
       .unwrap_or_else(|_| "opencritic-api.p.rapidapi.com".to_string());
     let debug = std::env::var("DEBUG_OC").ok().as_deref() == Some("1");
@@ -758,57 +759,57 @@ fn opencritic_score(details: &Value) -> Option<f32> {
 }
 
 #[tauri::command]
-pub async fn steam_resolve_vanity(vanity: String) -> Result<String, String> {
+pub async fn steam_resolve_vanity(vanity: String) -> Result<String, CommandError> {
   run_blocking(move || {
     let trimmed = vanity.trim();
     if trimmed.is_empty() {
       return Err("Vanity URL cannot be empty".into());
     }
-    steam::resolve_vanity(trimmed).map_err(|e| e.to_string())
+    steam::resolve_vanity(trimmed).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_profile(steamid: String) -> Result<SteamProfile, String> {
+pub async fn steam_get_profile(steamid: String) -> Result<SteamProfile, CommandError> {
   run_blocking(move || {
     let trimmed = steamid.trim();
     if trimmed.is_empty() {
       return Err("SteamID cannot be empty".into());
     }
-    steam::get_profile(trimmed).map_err(|e| e.to_string())
+    steam::get_profile(trimmed).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_owned_games(steamid: String, include_free: bool) -> Result<Vec<OwnedGame>, String> {
+pub async fn steam_get_owned_games(steamid: String, include_free: bool) -> Result<Vec<OwnedGame>, CommandError> {
   run_blocking(move || {
     let trimmed = steamid.trim();
     if trimmed.is_empty() {
       return Err("SteamID cannot be empty".into());
     }
-    steam::get_owned_games(trimmed, include_free).map_err(|e| e.to_string())
+    steam::get_owned_games(trimmed, include_free).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_recently_played(steamid: String) -> Result<Vec<RecentGame>, String> {
+pub async fn steam_get_recently_played(steamid: String) -> Result<Vec<RecentGame>, CommandError> {
   run_blocking(move || {
     let trimmed = steamid.trim();
     if trimmed.is_empty() {
       return Err("SteamID cannot be empty".into());
     }
-    steam::get_recently_played_games(trimmed).map_err(|e| e.to_string())
+    steam::get_recently_played_games(trimmed).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_app_details(appid: u32) -> Result<AppDetails, String> {
+pub async fn steam_get_app_details(appid: u32) -> Result<AppDetails, CommandError> {
   run_blocking(move || {
-    match steam::get_app_details(appid).map_err(|e| e.to_string())? {
+    match steam::get_app_details(appid).map_err(CommandError::from)? {
       Some(details) => Ok(details),
       None => Err("App not found".into()),
     }
@@ -817,74 +818,74 @@ pub async fn steam_get_app_details(appid: u32) -> Result<AppDetails, String> {
 }
 
 #[tauri::command]
-pub async fn steam_get_price(appid: u32) -> Result<Option<SteamStorePrice>, String> {
+pub async fn steam_get_price(appid: u32) -> Result<Option<SteamStorePrice>, CommandError> {
   run_blocking(move || {
-    steam::get_price(appid).map_err(|e| e.to_string())
+    steam::get_price(appid).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_wishlist(steamid: String, cc: String, lang: String) -> Result<Vec<WishlistRow>, String> {
+pub async fn steam_get_wishlist(steamid: String, cc: String, lang: String) -> Result<Vec<WishlistRow>, CommandError> {
   run_blocking(move || {
     let trimmed = steamid.trim();
     if trimmed.is_empty() {
       return Err("SteamID cannot be empty".into());
     }
-    steam::get_wishlist(trimmed, cc.trim(), lang.trim()).map_err(|e| e.to_string())
+    steam::get_wishlist(trimmed, cc.trim(), lang.trim()).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_news(appid: u32, count: u8) -> Result<Vec<NewsItem>, String> {
+pub async fn steam_get_news(appid: u32, count: u8) -> Result<Vec<NewsItem>, CommandError> {
   run_blocking(move || {
     let clamped = count.clamp(1, 20);
-    steam::get_news(appid, clamped).map_err(|e| e.to_string())
+    steam::get_news(appid, clamped).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_current_players(appid: u32) -> Result<Option<u32>, String> {
+pub async fn steam_get_current_players(appid: u32) -> Result<Option<u32>, CommandError> {
   run_blocking(move || {
-    steam::get_current_players(appid).map_err(|e| e.to_string())
+    steam::get_current_players(appid).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_player_achievements(steamid: String, appid: u32) -> Result<Option<PlayerAchievements>, String> {
+pub async fn steam_get_player_achievements(steamid: String, appid: u32) -> Result<Option<PlayerAchievements>, CommandError> {
   run_blocking(move || {
     let trimmed = steamid.trim();
     if trimmed.is_empty() {
       return Err("SteamID cannot be empty".into());
     }
-    steam::get_player_achievements(trimmed, appid).map_err(|e| e.to_string())
+    steam::get_player_achievements(trimmed, appid).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_schema_for_game(appid: u32) -> Result<Option<AchievementSchema>, String> {
+pub async fn steam_get_schema_for_game(appid: u32) -> Result<Option<AchievementSchema>, CommandError> {
   run_blocking(move || {
-    steam::get_schema_for_game(appid).map_err(|e| e.to_string())
+    steam::get_schema_for_game(appid).map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_get_applist() -> Result<Vec<AppIdName>, String> {
+pub async fn steam_get_applist() -> Result<Vec<AppIdName>, CommandError> {
   run_blocking(move || {
-    steam::get_applist().map_err(|e| e.to_string())
+    steam::get_applist().map_err(CommandError::from)
   })
   .await
 }
 
 #[tauri::command]
-pub async fn steam_scan_manifests() -> Result<Vec<InstallInfo>, String> {
+pub async fn steam_scan_manifests() -> Result<Vec<InstallInfo>, CommandError> {
   run_blocking(move || {
-    steam::scan_manifests().map_err(|e| e.to_string())
+    steam::scan_manifests().map_err(CommandError::from)
   })
   .await
 }

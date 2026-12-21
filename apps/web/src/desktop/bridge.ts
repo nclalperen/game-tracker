@@ -1,4 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
+import { call } from "./call";
 
 export const isTauri =
   typeof window !== "undefined" && Boolean((window as any).__TAURI_INTERNALS__);
@@ -36,7 +37,7 @@ export async function fetchSteamPrice(appid: number, region?: string): Promise<S
 
 export async function fetchOpenCriticScore(title: string): Promise<number | null> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch OpenCritic scores.");
-  const res = await invoke<number | null>("get_opencritic_score", { title });
+  const res = await call<number | null>("get_opencritic_score", { title });
   return res ?? null;
 }
 

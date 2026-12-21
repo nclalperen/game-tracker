@@ -5,6 +5,7 @@ mod ally;
 mod steam;
 mod error;
 mod ollama;
+mod secrets;
 mod sessions;
 mod vdf;
 use commands::{
@@ -49,6 +50,10 @@ fn main() {
       commands::ally_chat_cmd,
       commands::ollama_status,
       commands::pack_diagnostics_cmd,
+      secrets::secrets_status,
+      secrets::secrets_set,
+      secrets::secrets_clear,
+      secrets::secrets_read,
     ])
     .run(tauri::generate_context!())
     .expect("error while running tauri application");

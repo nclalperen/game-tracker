@@ -15,7 +15,7 @@ use std::{
 };
 use thiserror::Error;
 
-use crate::vdf;
+use crate::{error::CommandError, secrets::{self, Provider}, vdf};
 
 const USER_AGENT: &str = "GameTracker/Steam (+https://tracker.local)";
 const API_HOST: &str = "api.steampowered.com";
@@ -46,7 +46,7 @@ static LAST_REQUEST: Lazy<Mutex<HashMap<&'static str, Instant>>> =
 
 #[derive(Debug, Error)]
 pub enum SteamError {
-  #[error("STEAM_WEB_API_KEY is not configured")]
+  #[error("No Steam key is set")]
   MissingApiKey,
   #[error("HTTP error: {0}")]
   Http(String),
@@ -231,7 +231,10 @@ pub struct InstallInfo {
 }
 
 fn steam_api_key() -> SteamResult<String> {
-  env::var("STEAM_WEB_API_KEY").map_err(|_| SteamError::MissingApiKey)
+  secrets::require(Provider::Steam).map_err(|error| match error {
+    CommandError::Text(message) => SteamError::Io(message),
+    CommandError::Coded { .. } => SteamError::MissingApiKey,
+  })
 }
 
 fn steam_cc() -> String {
