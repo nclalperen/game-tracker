@@ -50,5 +50,5 @@ export type DiagnosticsPayload = {
 
 export async function packDiagnostics(payload: DiagnosticsPayload): Promise<string> {
   if (!isTauri) throw new Error("Desktop-only: diagnostics export requires the Tauri app.");
-  return await invoke<string>("pack_diagnostics_cmd", payload);
+  return await invoke<string>("pack_diagnostics_cmd", { payload });
 }
