@@ -19,7 +19,7 @@ use std::{
   io::Write,
   path::{Path, PathBuf},
 
-  sync::OnceLock,
+  sync::{Mutex, OnceLock},
 
   thread,
 
@@ -50,102 +50,105 @@ pub struct DiagnosticsPayload {
 }
 
 #[tauri::command]
-pub fn pack_diagnostics_cmd(app: tauri::AppHandle, payload: DiagnosticsPayload) -> Result<String, String> {
-  let cache_dir = app
-    .path()
-    .app_cache_dir()
-    .map_err(|e| format!("Unable to resolve cache directory: {}", e))?;
-  fs::create_dir_all(&cache_dir)
-    .map_err(|e| format!("Unable to create cache directory {} :: {}", cache_dir.display(), e))?;
+pub async fn pack_diagnostics_cmd(app: tauri::AppHandle, payload: DiagnosticsPayload) -> Result<String, String> {
+  run_blocking(move || {
+    let cache_dir = app
+      .path()
+      .app_cache_dir()
+      .map_err(|e| format!("Unable to resolve cache directory: {}", e))?;
+    fs::create_dir_all(&cache_dir)
+      .map_err(|e| format!("Unable to create cache directory {} :: {}", cache_dir.display(), e))?;
 
-  let timestamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-  let filename = format!("gametracker-diagnostics-{}.zip", timestamp);
-  let archive_path = cache_dir.join(&filename);
-  let file = fs::File::create(&archive_path)
-    .map_err(|e| format!("Unable to create diagnostics archive {} :: {}", archive_path.display(), e))?;
+    let timestamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let filename = format!("gametracker-diagnostics-{}.zip", timestamp);
+    let archive_path = cache_dir.join(&filename);
+    let file = fs::File::create(&archive_path)
+      .map_err(|e| format!("Unable to create diagnostics archive {} :: {}", archive_path.display(), e))?;
 
-  let mut writer = ZipWriter::new(file);
-  let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
+    let mut writer = ZipWriter::new(file);
+    let options = FileOptions::default().compression_method(CompressionMethod::Deflated);
 
-  let logs_json = serde_json::to_vec_pretty(&payload.logs).map_err(|e| format!("Serialize logs failed: {}", e))?;
-  writer
-    .start_file("logs.json", options)
-    .map_err(|e| format!("Write logs.json failed: {}", e))?;
-  writer
-    .write_all(&logs_json)
-    .map_err(|e| format!("Write logs.json failed: {}", e))?;
+    let logs_json = serde_json::to_vec_pretty(&payload.logs).map_err(|e| format!("Serialize logs failed: {}", e))?;
+    writer
+      .start_file("logs.json", options)
+      .map_err(|e| format!("Write logs.json failed: {}", e))?;
+    writer
+      .write_all(&logs_json)
+      .map_err(|e| format!("Write logs.json failed: {}", e))?;
 
-  let digests_json =
-    serde_json::to_vec_pretty(&payload.digests).map_err(|e| format!("Serialize digests failed: {}", e))?;
-  writer
-    .start_file("digests.json", options)
-    .map_err(|e| format!("Write digests.json failed: {}", e))?;
-  writer
-    .write_all(&digests_json)
-    .map_err(|e| format!("Write digests.json failed: {}", e))?;
+    let digests_json =
+      serde_json::to_vec_pretty(&payload.digests).map_err(|e| format!("Serialize digests failed: {}", e))?;
+    writer
+      .start_file("digests.json", options)
+      .map_err(|e| format!("Write digests.json failed: {}", e))?;
+    writer
+      .write_all(&digests_json)
+      .map_err(|e| format!("Write digests.json failed: {}", e))?;
 
-  let settings_json =
-    serde_json::to_vec_pretty(&payload.settings).map_err(|e| format!("Serialize settings failed: {}", e))?;
-  writer
-    .start_file("settings.json", options)
-    .map_err(|e| format!("Write settings.json failed: {}", e))?;
-  writer
-    .write_all(&settings_json)
-    .map_err(|e| format!("Write settings.json failed: {}", e))?;
+    let settings_json =
+      serde_json::to_vec_pretty(&payload.settings).map_err(|e| format!("Serialize settings failed: {}", e))?;
+    writer
+      .start_file("settings.json", options)
+      .map_err(|e| format!("Write settings.json failed: {}", e))?;
+    writer
+      .write_all(&settings_json)
+      .map_err(|e| format!("Write settings.json failed: {}", e))?;
 
-  let mut versions_map: Map<String, Value> = Map::new();
-  if let Some(Value::Object(obj)) = payload.versions {
-    for (key, value) in obj {
-      versions_map.insert(key, value);
+    let mut versions_map: Map<String, Value> = Map::new();
+    if let Some(Value::Object(obj)) = payload.versions {
+      for (key, value) in obj {
+        versions_map.insert(key, value);
+      }
     }
-  }
-  let package = app.package_info();
-  versions_map.insert("appName".into(), json!(package.name.clone()));
-  versions_map.insert("appVersion".into(), json!(package.version.to_string()));
-  versions_map.insert("platform".into(), json!(std::env::consts::OS));
-  versions_map.insert("arch".into(), json!(std::env::consts::ARCH));
-  match crate::ally::ally_version(&app) {
-    Ok(value) => {
-      versions_map.insert("allyVersion".into(), json!(value));
+    let package = app.package_info();
+    versions_map.insert("appName".into(), json!(package.name.clone()));
+    versions_map.insert("appVersion".into(), json!(package.version.to_string()));
+    versions_map.insert("platform".into(), json!(std::env::consts::OS));
+    versions_map.insert("arch".into(), json!(std::env::consts::ARCH));
+    match crate::ally::ally_version(&app) {
+      Ok(value) => {
+        versions_map.insert("allyVersion".into(), json!(value));
+      }
+      Err(err) => {
+        versions_map.insert("allyVersionError".into(), json!(err));
+      }
     }
-    Err(err) => {
-      versions_map.insert("allyVersionError".into(), json!(err));
+    let versions_json =
+      serde_json::to_vec_pretty(&Value::Object(versions_map)).map_err(|e| format!("Serialize versions failed: {}", e))?;
+    writer
+      .start_file("versions.json", options)
+      .map_err(|e| format!("Write versions.json failed: {}", e))?;
+    writer
+      .write_all(&versions_json)
+      .map_err(|e| format!("Write versions.json failed: {}", e))?;
+
+    let mut console_lines = payload.console;
+    if console_lines.len() > 50 {
+      console_lines = console_lines.split_off(console_lines.len().saturating_sub(50));
     }
-  }
-  let versions_json =
-    serde_json::to_vec_pretty(&Value::Object(versions_map)).map_err(|e| format!("Serialize versions failed: {}", e))?;
-  writer
-    .start_file("versions.json", options)
-    .map_err(|e| format!("Write versions.json failed: {}", e))?;
-  writer
-    .write_all(&versions_json)
-    .map_err(|e| format!("Write versions.json failed: {}", e))?;
+    let console_payload = console_lines.join("\n");
+    writer
+      .start_file("console.log", options)
+      .map_err(|e| format!("Write console.log failed: {}", e))?;
+    writer
+      .write_all(console_payload.as_bytes())
+      .map_err(|e| format!("Write console.log failed: {}", e))?;
 
-  let mut console_lines = payload.console;
-  if console_lines.len() > 50 {
-    console_lines = console_lines.split_off(console_lines.len().saturating_sub(50));
-  }
-  let console_payload = console_lines.join("\n");
-  writer
-    .start_file("console.log", options)
-    .map_err(|e| format!("Write console.log failed: {}", e))?;
-  writer
-    .write_all(console_payload.as_bytes())
-    .map_err(|e| format!("Write console.log failed: {}", e))?;
+    writer
+      .finish()
+      .map_err(|e| format!("Finalize diagnostics archive failed: {}", e))?;
 
-  writer
-    .finish()
-    .map_err(|e| format!("Finalize diagnostics archive failed: {}", e))?;
-
-  Ok(archive_path.to_string_lossy().to_string())
+    Ok(archive_path.to_string_lossy().to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-
-pub fn ally_version_cmd(app: tauri::AppHandle) -> Result<String, String> {
-
-  crate::ally::ally_version(&app)
-
+pub async fn ally_version_cmd(app: tauri::AppHandle) -> Result<String, String> {
+  run_blocking(move || {
+    crate::ally::ally_version(&app)
+  })
+  .await
 }
 
 #[tauri::command]
@@ -164,23 +167,32 @@ pub fn ally_write_export(
 }
 
 #[tauri::command]
-pub fn ally_embed_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
-  crate::ally::ally_embed(&app, &label)
+pub async fn ally_embed_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
+  run_blocking(move || {
+    crate::ally::ally_embed(&app, &label)
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn ally_start_rag_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
-  crate::ally::ally_start_rag(&app, &label)
+pub async fn ally_start_rag_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
+  run_blocking(move || {
+    crate::ally::ally_start_rag(&app, &label)
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn ally_chat_cmd(
+pub async fn ally_chat_cmd(
   app: tauri::AppHandle,
   session: String,
   message: String,
   allow_web: bool,
 ) -> Result<String, String> {
-  crate::ally::ally_chat(&app, &session, &message, allow_web)
+  run_blocking(move || {
+    crate::ally::ally_chat(&app, &session, &message, allow_web)
+  })
+  .await
 }
 
 #[tauri::command]
@@ -201,6 +213,7 @@ pub fn local_llm_detect_cmd() -> Result<crate::local_llm::DetectInfo, String> {
 const HLTB_CACHE_FILE: &str = "hltb_cache.json";
 const OPENCRITIC_CACHE_FILE: &str = "opencritic_cache.json";
 const HLTB_CACHE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+const HLTB_NEGATIVE_TTL_SECS: i64 = 24 * 60 * 60; // 24h for not-found
 const OPENCRITIC_CACHE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const OPENCRITIC_MAX_RETRIES: usize = 5;
 const OPENCRITIC_BACKOFF_FALLBACK_MS: u64 = 700;
@@ -248,6 +261,16 @@ struct SteamAppData {
 struct SteamAppResult {
   success: bool,
   data: Option<SteamAppData>,
+}
+
+/// Plain commands run on the main thread, so a slow request would freeze the window.
+/// The blocking HTTP client also must not run on the async runtime's own threads.
+async fn run_blocking<T, F>(work: F) -> Result<T, String>
+where
+  T: Send + 'static,
+  F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+  tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
 fn now_unix() -> i64 {
@@ -330,14 +353,9 @@ fn normalize_title(input: &str) -> String {
   if trimmed.is_empty() {
     return String::new();
   }
-  // deunicode and lower
-  let mut s = deunicode(trimmed).to_lowercase();
-  s = s
-    .replace('\u{2122}', "")
-    .replace('\u{00AE}', "")
-    .replace('\u{00A9}', "");
+  // Drop the symbols first: deunicode would spell them out as "tm", "r" and "c".
+  let mut s = deunicode(&trimmed.replace(['\u{2122}', '\u{00AE}', '\u{00A9}'], "")).to_lowercase();
   s = edition_paren_regex().replace_all(&s, " ").into_owned();
-  s = edition_regex().replace_all(&s, " ").into_owned();
   s = year_regex().replace_all(&s, " ").into_owned();
   // collapse punctuation and brackets/quotes
   s = s.replace(":", " ");
@@ -348,14 +366,18 @@ fn normalize_title(input: &str) -> String {
   s = s.replace("\u{2013}", " "); // en dash –
   for ch in ['[', ']', '(', ')', '"', '\''] { s = s.replace(ch, " "); }
   s = whitespace_regex().replace_all(&s, " ").into_owned();
-  s.trim().to_string()
+  let without_edition = edition_regex().replace(s.trim(), "").trim_end_matches([' ', '-']).to_string();
+  // "Ultimate Edition" on its own is all there is to search for.
+  if without_edition.is_empty() { s.trim().to_string() } else { without_edition }
 }
 
+/// Marketing suffixes only. Words such as "Royal", "Remake" or "Collection" stay, because
+/// on their own they name a different game ("Persona 5" and "Persona 5 Royal").
 fn edition_regex() -> &'static Regex {
   static RE: OnceLock<Regex> = OnceLock::new();
   RE.get_or_init(|| {
     Regex::new(
-      r"(?i)\\b(?:game of the year|goty|complete|definitive|ultimate|enhanced|deluxe|anniversary|royal|collection|remastered|remake)\\b(?:\\s+edition|\\s+collection)?",
+      r"\b(?:(?:game of the year|goty)(?: edition)?|(?:complete|definitive|ultimate|enhanced|deluxe|anniversary) edition)\s*$",
     )
     .unwrap()
   })
@@ -366,14 +388,15 @@ fn edition_paren_regex() -> &'static Regex {
   RE.get_or_init(|| Regex::new(r"(?i)\(([^)]*(edition|remaster|remake|collection)[^)]*)\)").unwrap())
 }
 
+/// Only a year in brackets is a release date. A bare one can be the name ("Cyberpunk 2077").
 fn year_regex() -> &'static Regex {
   static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| Regex::new(r"\\b(19|20)\\d{2}\\b").unwrap())
+  RE.get_or_init(|| Regex::new(r"[(\[](?:19|20)\d{2}[)\]]").unwrap())
 }
 
 fn whitespace_regex() -> &'static Regex {
   static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| Regex::new(r"\\s+").unwrap())
+  RE.get_or_init(|| Regex::new(r"\s+").unwrap())
 }
 
 fn retry_after_duration(headers: &header::HeaderMap) -> Duration {
@@ -500,23 +523,13 @@ async fn hltb_try_html(client: &reqwest::Client, title: &str) -> Result<Option<f
 
   let text = res.text().await.map_err(|e| e.to_string())?;
 
-  if let Some(caps) = html_main_regex().captures(&text) {
-    if let Some(mat) = caps.get(1) {
-      if let Ok(v) = mat.as_str().parse::<f32>() {
-        return Ok(Some(v));
-      }
-    }
-  }
+  Ok(main_hours_from_html(&text))
+}
 
-  if let Some(caps) = html_alt_regex().captures(&text) {
-    if let Some(mat) = caps.get(1) {
-      if let Ok(v) = mat.as_str().parse::<f32>() {
-        return Ok(Some(v));
-      }
-    }
-  }
-
-  Ok(None)
+fn main_hours_from_html(html: &str) -> Option<f32> {
+  [html_main_regex(), html_alt_regex()]
+    .into_iter()
+    .find_map(|re| re.captures(html)?.get(1)?.as_str().parse::<f32>().ok())
 }
 
 fn csrf_regex() -> &'static Regex {
@@ -526,14 +539,14 @@ fn csrf_regex() -> &'static Regex {
 
 fn html_main_regex() -> &'static Regex {
   static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| Regex::new(r#""gameplayMain"\\s*:\\s*([0-9]+(?:\\.[0-9]+)?)"#).unwrap())
+  RE.get_or_init(|| Regex::new(r#""gameplayMain"\s*:\s*([0-9]+(?:\.[0-9]+)?)"#).unwrap())
 }
 
 fn html_alt_regex() -> &'static Regex {
   static RE: OnceLock<Regex> = OnceLock::new();
   RE.get_or_init(|| {
     Regex::new(
-      r"(?i)Main\\s+Story</div>\\s*<span[^>]*>\\s*([0-9]+(?:\\.[0-9]+)?)",
+      r"(?i)Main\s+Story</div>\s*<span[^>]*>\s*([0-9]+(?:\.[0-9]+)?)",
     )
     .unwrap()
   })
@@ -552,7 +565,8 @@ pub async fn hltb_search(title: String) -> Result<HLTBMeta, String> {
   let key = normalize_key(trimmed);
   let mut cache = read_cache_map::<HltbCacheEntry>(HLTB_CACHE_FILE);
   if let Some(entry) = cache.get(&key) {
-    if !is_expired(entry.ts, HLTB_CACHE_TTL_SECS) {
+    let ttl = if entry.value.is_some() { HLTB_CACHE_TTL_SECS } else { HLTB_NEGATIVE_TTL_SECS };
+    if !is_expired(entry.ts, ttl) {
       return Ok(HLTBMeta {
         main_median_hours: entry.value,
         source: "hltb-cache".into(),
@@ -692,222 +706,230 @@ fn rapid_get_json(url: &str, headers: &header::HeaderMap) -> Result<Value, Strin
 }
 
 #[tauri::command]
-pub fn get_opencritic_score(title: String) -> Result<Option<f32>, String> {
-  let trimmed = title.trim();
-  if trimmed.is_empty() {
-    return Ok(None);
-  }
-
-  let api_key = std::env::var("OPENCRITIC_API_KEY")
-    .map_err(|_| "OPENCRITIC_API_KEY is not set".to_string())?;
-  let host = std::env::var("OPENCRITIC_HOST")
-    .unwrap_or_else(|_| "opencritic-api.p.rapidapi.com".to_string());
-  let debug = std::env::var("DEBUG_OC").ok().as_deref() == Some("1");
-
-  let normalized_title = {
-    let norm = normalize_title(trimmed);
-    if norm.is_empty() {
-      trimmed.to_string()
-    } else {
-      norm
+pub async fn get_opencritic_score(title: String) -> Result<Option<f32>, String> {
+  run_blocking(move || {
+    // One lookup at a time: they share a cache file and a strict rate limit.
+    static LOOKUP: Mutex<()> = Mutex::new(());
+    let _guard = LOOKUP.lock().unwrap_or_else(|e| e.into_inner());
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+      return Ok(None);
     }
-  };
-  let cache_key = normalized_title.to_lowercase();
 
-  let cache_path = data_file(OPENCRITIC_CACHE_FILE);
-  let mut cache = read_cache(&cache_path);
-  if let Some(entry) = cache.get(&cache_key) {
-    let ttl = if entry.score.is_some() { OPENCRITIC_CACHE_TTL_SECS } else { OPENCRITIC_NEGATIVE_TTL_SECS };
-    if !is_expired(entry.cached_at, ttl) {
-      if debug { eprintln!("DEBUG_OC: CACHE_HIT {} -> {:?}", &cache_key, entry.score); }
-      return Ok(entry.score);
-    } else if debug { eprintln!("DEBUG_OC: CACHE_EXPIRED {}", &cache_key); }
-  }
+    let api_key = std::env::var("OPENCRITIC_API_KEY")
+      .map_err(|_| "OPENCRITIC_API_KEY is not set".to_string())?;
+    let host = std::env::var("OPENCRITIC_HOST")
+      .unwrap_or_else(|_| "opencritic-api.p.rapidapi.com".to_string());
+    let debug = std::env::var("DEBUG_OC").ok().as_deref() == Some("1");
 
-  let mut headers = header::HeaderMap::new();
-  headers.insert(
-    header::HeaderName::from_static("x-rapidapi-key"),
-    header::HeaderValue::from_str(&api_key).map_err(|e| e.to_string())?,
-  );
-  headers.insert(
-    header::HeaderName::from_static("x-rapidapi-host"),
-    header::HeaderValue::from_str(&host).map_err(|e| e.to_string())?,
-  );
+    let normalized_title = {
+      let norm = normalize_title(trimmed);
+      if norm.is_empty() {
+        trimmed.to_string()
+      } else {
+        norm
+      }
+    };
+    let cache_key = normalized_title.to_lowercase();
 
-  let query = urlencoding::encode(&normalized_title);
-  let search_url = format!("https://{}/game/search?criteria={}", host, query);
-  let search_json = rapid_get_json(&search_url, &headers)?;
-  let results: Vec<Value> = match &search_json {
-    Value::Array(arr) => arr.clone(),
-    Value::Object(obj) => obj
-      .get("results")
-      .and_then(|v| v.as_array())
-      .cloned()
-      .unwrap_or_default(),
-    _ => Vec::new(),
-  };
+    let cache_path = data_file(OPENCRITIC_CACHE_FILE);
+    let mut cache = read_cache(&cache_path);
+    if let Some(entry) = cache.get(&cache_key) {
+      let ttl = if entry.score.is_some() { OPENCRITIC_CACHE_TTL_SECS } else { OPENCRITIC_NEGATIVE_TTL_SECS };
+      if !is_expired(entry.cached_at, ttl) {
+        if debug { eprintln!("DEBUG_OC: CACHE_HIT {} -> {:?}", &cache_key, entry.score); }
+        return Ok(entry.score);
+      } else if debug { eprintln!("DEBUG_OC: CACHE_EXPIRED {}", &cache_key); }
+    }
 
-  if results.is_empty() {
-    if debug { eprintln!("DEBUG_OC: EMPTY_SEARCH for '{}': {}", trimmed, &normalized_title); }
-    cache.insert(
-      cache_key,
-      Cached { score: None, cached_at: now_unix() }
+    let mut headers = header::HeaderMap::new();
+    headers.insert(
+      header::HeaderName::from_static("x-rapidapi-key"),
+      header::HeaderValue::from_str(&api_key).map_err(|e| e.to_string())?,
     );
-    write_cache(&cache_path, &cache);
-    return Ok(None);
-  }
+    headers.insert(
+      header::HeaderName::from_static("x-rapidapi-host"),
+      header::HeaderValue::from_str(&host).map_err(|e| e.to_string())?,
+    );
 
-  // Choose best result by fuzzy score
-  let query_norm = normalized_title.to_lowercase();
-  let mut best_idx = 0usize;
-  let mut best_score = -1.0f64;
-  for (i, item) in results.iter().enumerate() {
-    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-      let n_norm = normalize_title(name).to_lowercase();
-      let jw = jaro_winkler(&query_norm, &n_norm) as f64;
-      let jac = jaccard_token_set(&query_norm, &n_norm);
-      let s = jw.max(jac);
-      if s > best_score { best_score = s; best_idx = i; }
+    let query = urlencoding::encode(&normalized_title);
+    let search_url = format!("https://{}/game/search?criteria={}", host, query);
+    let search_json = rapid_get_json(&search_url, &headers)?;
+    let Some(chosen) = pick_opencritic_match(&search_json, &normalized_title) else {
+      if debug { eprintln!("DEBUG_OC: NO_MATCH for '{}': {}", trimmed, &normalized_title); }
+      cache.insert(cache_key, Cached { score: None, cached_at: now_unix() });
+      write_cache(&cache_path, &cache);
+      return Ok(None);
+    };
+
+    let game_id = chosen
+      .get("id")
+      .and_then(|v| v.as_u64())
+      .ok_or_else(|| "OpenCritic search result missing id".to_string())?;
+
+    let details_url = format!("https://{}/game/{}", host, game_id);
+    let details_json = rapid_get_json(&details_url, &headers)?;
+    let score = opencritic_score(&details_json);
+
+    cache.insert(cache_key, Cached { score, cached_at: now_unix() });
+    write_cache(&cache_path, &cache);
+    Ok(score)
+  })
+  .await
+}
+
+/// Picks the search result whose name is closest to the title, or none if all are too different.
+fn pick_opencritic_match<'a>(search: &'a Value, normalized_title: &str) -> Option<&'a Value> {
+  const MIN_SIMILARITY: f64 = 0.85;
+  let results = search.as_array().or_else(|| search.get("results")?.as_array())?;
+  let query = normalized_title.to_lowercase();
+  let mut best: Option<(f64, &Value)> = None;
+  for item in results {
+    let Some(name) = item.get("name").and_then(|v| v.as_str()) else { continue };
+    let name = normalize_title(name);
+    let similarity = jaro_winkler(&query, &name).max(jaccard_token_set(&query, &name));
+    if best.is_none_or(|(top, _)| similarity > top) {
+      best = Some((similarity, item));
     }
   }
-  let _threshold_high = 0.92f64;
-  let threshold_ok = 0.85f64;
-  if best_score < threshold_ok {
-    if debug { eprintln!("DEBUG_OC: FUZZY_LOW score={:.3} for '{}'", best_score, trimmed); }
-    cache.insert(
-      cache_key,
-      Cached { score: None, cached_at: now_unix() }
-    );
-    write_cache(&cache_path, &cache);
-    return Ok(None);
-  }
-  let chosen = results[best_idx].clone();
-
-  let game_id = chosen
-    .get("id")
-    .and_then(|v| v.as_u64())
-    .ok_or_else(|| "OpenCritic search result missing id".to_string())?;
-
-  let details_url = format!("https://{}/game/{}", host, game_id);
-  let details_json = rapid_get_json(&details_url, &headers)?;
-  let score = details_json
-    .get("topCriticScore")
-    .and_then(|v| v.as_f64())
-    .map(|v| v as f32);
-
-  if let Some(value) = score {
-    cache.insert(
-      cache_key,
-      Cached {
-        score: Some(value),
-        cached_at: now_unix(),
-      },
-    );
-    write_cache(&cache_path, &cache);
-    return Ok(Some(value));
-  }
-
-  cache.insert(
-    cache_key,
-    Cached {
-      score: None,
-      cached_at: now_unix(),
-    },
-  );
-  write_cache(&cache_path, &cache);
-  Ok(None)
+  best.filter(|(similarity, _)| *similarity >= MIN_SIMILARITY).map(|(_, item)| item)
 }
-#[tauri::command]
-pub fn steam_resolve_vanity(vanity: String) -> Result<String, String> {
-  let trimmed = vanity.trim();
-  if trimmed.is_empty() {
-    return Err("Vanity URL cannot be empty".into());
-  }
-  steam::resolve_vanity(trimmed).map_err(|e| e.to_string())
+
+/// OpenCritic reports -1 for a game that has no score yet.
+fn opencritic_score(details: &Value) -> Option<f32> {
+  details.get("topCriticScore").and_then(|v| v.as_f64()).filter(|v| *v >= 0.0).map(|v| v as f32)
 }
 
 #[tauri::command]
-pub fn steam_get_profile(steamid: String) -> Result<SteamProfile, String> {
-  let trimmed = steamid.trim();
-  if trimmed.is_empty() {
-    return Err("SteamID cannot be empty".into());
-  }
-  steam::get_profile(trimmed).map_err(|e| e.to_string())
+pub async fn steam_resolve_vanity(vanity: String) -> Result<String, String> {
+  run_blocking(move || {
+    let trimmed = vanity.trim();
+    if trimmed.is_empty() {
+      return Err("Vanity URL cannot be empty".into());
+    }
+    steam::resolve_vanity(trimmed).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_owned_games(steamid: String, include_free: bool) -> Result<Vec<OwnedGame>, String> {
-  let trimmed = steamid.trim();
-  if trimmed.is_empty() {
-    return Err("SteamID cannot be empty".into());
-  }
-  steam::get_owned_games(trimmed, include_free).map_err(|e| e.to_string())
+pub async fn steam_get_profile(steamid: String) -> Result<SteamProfile, String> {
+  run_blocking(move || {
+    let trimmed = steamid.trim();
+    if trimmed.is_empty() {
+      return Err("SteamID cannot be empty".into());
+    }
+    steam::get_profile(trimmed).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_recently_played(steamid: String) -> Result<Vec<RecentGame>, String> {
-  let trimmed = steamid.trim();
-  if trimmed.is_empty() {
-    return Err("SteamID cannot be empty".into());
-  }
-  steam::get_recently_played_games(trimmed).map_err(|e| e.to_string())
+pub async fn steam_get_owned_games(steamid: String, include_free: bool) -> Result<Vec<OwnedGame>, String> {
+  run_blocking(move || {
+    let trimmed = steamid.trim();
+    if trimmed.is_empty() {
+      return Err("SteamID cannot be empty".into());
+    }
+    steam::get_owned_games(trimmed, include_free).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_app_details(appid: u32) -> Result<AppDetails, String> {
-  match steam::get_app_details(appid).map_err(|e| e.to_string())? {
-    Some(details) => Ok(details),
-    None => Err("App not found".into()),
-  }
+pub async fn steam_get_recently_played(steamid: String) -> Result<Vec<RecentGame>, String> {
+  run_blocking(move || {
+    let trimmed = steamid.trim();
+    if trimmed.is_empty() {
+      return Err("SteamID cannot be empty".into());
+    }
+    steam::get_recently_played_games(trimmed).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_price(appid: u32) -> Result<Option<SteamStorePrice>, String> {
-  steam::get_price(appid).map_err(|e| e.to_string())
+pub async fn steam_get_app_details(appid: u32) -> Result<AppDetails, String> {
+  run_blocking(move || {
+    match steam::get_app_details(appid).map_err(|e| e.to_string())? {
+      Some(details) => Ok(details),
+      None => Err("App not found".into()),
+    }
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_wishlist(steamid: String, cc: String, lang: String) -> Result<Vec<WishlistRow>, String> {
-  let trimmed = steamid.trim();
-  if trimmed.is_empty() {
-    return Err("SteamID cannot be empty".into());
-  }
-  steam::get_wishlist(trimmed, cc.trim(), lang.trim()).map_err(|e| e.to_string())
+pub async fn steam_get_price(appid: u32) -> Result<Option<SteamStorePrice>, String> {
+  run_blocking(move || {
+    steam::get_price(appid).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_news(appid: u32, count: u8) -> Result<Vec<NewsItem>, String> {
-  let clamped = count.clamp(1, 20);
-  steam::get_news(appid, clamped).map_err(|e| e.to_string())
+pub async fn steam_get_wishlist(steamid: String, cc: String, lang: String) -> Result<Vec<WishlistRow>, String> {
+  run_blocking(move || {
+    let trimmed = steamid.trim();
+    if trimmed.is_empty() {
+      return Err("SteamID cannot be empty".into());
+    }
+    steam::get_wishlist(trimmed, cc.trim(), lang.trim()).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_current_players(appid: u32) -> Result<Option<u32>, String> {
-  steam::get_current_players(appid).map_err(|e| e.to_string())
+pub async fn steam_get_news(appid: u32, count: u8) -> Result<Vec<NewsItem>, String> {
+  run_blocking(move || {
+    let clamped = count.clamp(1, 20);
+    steam::get_news(appid, clamped).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_player_achievements(steamid: String, appid: u32) -> Result<Option<PlayerAchievements>, String> {
-  let trimmed = steamid.trim();
-  if trimmed.is_empty() {
-    return Err("SteamID cannot be empty".into());
-  }
-  steam::get_player_achievements(trimmed, appid).map_err(|e| e.to_string())
+pub async fn steam_get_current_players(appid: u32) -> Result<Option<u32>, String> {
+  run_blocking(move || {
+    steam::get_current_players(appid).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_schema_for_game(appid: u32) -> Result<Option<AchievementSchema>, String> {
-  steam::get_schema_for_game(appid).map_err(|e| e.to_string())
+pub async fn steam_get_player_achievements(steamid: String, appid: u32) -> Result<Option<PlayerAchievements>, String> {
+  run_blocking(move || {
+    let trimmed = steamid.trim();
+    if trimmed.is_empty() {
+      return Err("SteamID cannot be empty".into());
+    }
+    steam::get_player_achievements(trimmed, appid).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_get_applist() -> Result<Vec<AppIdName>, String> {
-  steam::get_applist().map_err(|e| e.to_string())
+pub async fn steam_get_schema_for_game(appid: u32) -> Result<Option<AchievementSchema>, String> {
+  run_blocking(move || {
+    steam::get_schema_for_game(appid).map_err(|e| e.to_string())
+  })
+  .await
 }
 
 #[tauri::command]
-pub fn steam_scan_manifests() -> Result<Vec<InstallInfo>, String> {
-  steam::scan_manifests().map_err(|e| e.to_string())
+pub async fn steam_get_applist() -> Result<Vec<AppIdName>, String> {
+  run_blocking(move || {
+    steam::get_applist().map_err(|e| e.to_string())
+  })
+  .await
+}
+
+#[tauri::command]
+pub async fn steam_scan_manifests() -> Result<Vec<InstallInfo>, String> {
+  run_blocking(move || {
+    steam::scan_manifests().map_err(|e| e.to_string())
+  })
+  .await
 }
 // simple token-set jaccard similarity on whitespace tokens
 fn jaccard_token_set(a: &str, b: &str) -> f64 {
@@ -930,4 +952,101 @@ pub fn sessions_now_playing_cmd() -> Result<Option<String>, String> {
 
   Ok(sessions::sessions_now_playing())
 
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn title_cleanup_drops_symbols_punctuation_and_edition_suffixes() {
+    for (input, expected) in [
+      ("  Hades   II ", "hades ii"),
+      ("Pokémon™ Legends: Arceus", "pokemon legends arceus"),
+      ("The Witcher® 3: Wild Hunt - Game of the Year Edition", "the witcher 3 wild hunt"),
+      ("Batman: Arkham City GOTY", "batman arkham city"),
+      ("Control Ultimate Edition", "control"),
+      ("Prey (2017)", "prey"),
+      ("Mafia (Definitive Edition)", "mafia"),
+      ("", ""),
+      ("™", ""),
+    ] {
+      assert_eq!(normalize_title(input), expected, "input {input:?}");
+    }
+  }
+
+  #[test]
+  fn title_cleanup_keeps_words_and_years_that_name_the_game() {
+    for (input, expected) in [
+      ("Cyberpunk 2077", "cyberpunk 2077"),
+      ("Football Manager 2024", "football manager 2024"),
+      ("Persona 5 Royal", "persona 5 royal"),
+      ("Halo: The Master Chief Collection", "halo the master chief collection"),
+      ("The Complete Journey", "the complete journey"),
+      ("Ultimate Edition", "ultimate edition"),
+    ] {
+      assert_eq!(normalize_title(input), expected, "input {input:?}");
+    }
+  }
+
+  #[test]
+  fn reads_main_story_hours_from_either_page_layout() {
+    assert_eq!(main_hours_from_html(r#"{"gameplayMain": 12.5,"x":1}"#), Some(12.5));
+    assert_eq!(main_hours_from_html(r#"{"gameplayMain":8}"#), Some(8.0));
+    assert_eq!(main_hours_from_html("<div>Main  Story</div>\n <span class=\"t\"> 21.5 Hours</span>"), Some(21.5));
+    assert_eq!(main_hours_from_html("<html>no times here</html>"), None);
+  }
+
+  #[test]
+  fn reads_the_csrf_token() {
+    let token = csrf_regex().captures(r#"{"csrfToken":"abc-123","a":1}"#).map(|c| c[1].to_string());
+    assert_eq!(token.as_deref(), Some("abc-123"));
+  }
+
+  #[test]
+  fn picks_the_closest_opencritic_result() {
+    let search = json!([{ "id": 1, "name": "Hades II" }, { "id": 2 }, { "id": 3, "name": "Hades" }]);
+    assert_eq!(pick_opencritic_match(&search, "hades").unwrap()["id"], 3);
+    assert_eq!(pick_opencritic_match(&json!({ "results": search }), "hades").unwrap()["id"], 3);
+  }
+
+  #[test]
+  fn rejects_opencritic_results_that_are_too_different_or_malformed() {
+    for search in [json!([{ "id": 1, "name": "Stardew Valley" }]), json!([]), json!({}), json!("error"), json!([{ "id": 1 }])] {
+      assert!(pick_opencritic_match(&search, "hades").is_none(), "matched in {search}");
+    }
+  }
+
+  #[test]
+  fn an_unscored_game_has_no_opencritic_score() {
+    assert_eq!(opencritic_score(&json!({ "topCriticScore": 92.5 })), Some(92.5));
+    assert_eq!(opencritic_score(&json!({ "topCriticScore": -1 })), None);
+    assert_eq!(opencritic_score(&json!({})), None);
+  }
+
+  #[test]
+  fn token_similarity_counts_shared_words() {
+    assert_eq!(jaccard_token_set("a b", "b a"), 1.0);
+    assert_eq!(jaccard_token_set("a b", "b c d"), 0.25);
+    assert_eq!(jaccard_token_set("", ""), 0.0);
+  }
+
+  #[test]
+  fn retry_after_is_read_in_seconds_and_never_zero() {
+    let mut headers = header::HeaderMap::new();
+    headers.insert(header::RETRY_AFTER, "7".parse().unwrap());
+    assert_eq!(retry_after_duration(&headers), Duration::from_secs(7));
+    headers.insert(header::RETRY_AFTER, "0".parse().unwrap());
+    assert_eq!(retry_after_duration(&headers), Duration::from_secs(1));
+    headers.insert(header::RETRY_AFTER, "soon".parse().unwrap());
+    assert!(retry_after_duration(&headers) >= Duration::from_millis(OPENCRITIC_BACKOFF_FALLBACK_MS));
+  }
+
+  #[test]
+  fn blocking_work_reports_its_result_and_survives_a_panic() {
+    let run = |f: fn() -> Result<u8, String>| tauri::async_runtime::block_on(run_blocking(f));
+    assert_eq!(run(|| Ok(1)), Ok(1));
+    assert_eq!(run(|| Err("no".into())), Err("no".into()));
+    assert!(run(|| panic!("boom")).is_err());
+  }
 }
