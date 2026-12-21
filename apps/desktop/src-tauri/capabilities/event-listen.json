@@ -1,11 +1,11 @@
 {
   "$schema": "https://schemas.tauri.app/capabilities/1.0.0.json",
   "identifier": "event-listen",
-  "description": "Allow session bridge to listen for Tauri core events.",
+  "description": "Lets the page listen for session events and read the app version.",
   "windows": ["main"],
   "webviews": ["main"],
   "permissions": [
     "core:event:default",
-    "core:event:allow-listen"
+    "core:app:allow-version"
   ]
 }

@@ -23,8 +23,6 @@ fn main() {
   }
 
   tauri::Builder::default()
-    .plugin(tauri_plugin_updater::Builder::new().build())
-    .plugin(tauri_plugin_process::init())
     .invoke_handler(tauri::generate_handler![
       commands::sessions_enable_cmd,
       commands::sessions_supported_cmd,

@@ -1,1 +1,1 @@
-{"event-listen":{"identifier":"event-listen","description":"Allow session bridge to listen for Tauri core events.","local":true,"windows":["main"],"webviews":["main"],"permissions":["core:event:default","core:event:allow-listen"]}}
+{"event-listen":{"identifier":"event-listen","description":"Lets the page listen for session events and read the app version.","local":true,"windows":["main"],"webviews":["main"],"permissions":["core:event:default","core:app:allow-version"]}}
