@@ -106,14 +106,6 @@ pub async fn pack_diagnostics_cmd(app: tauri::AppHandle, payload: DiagnosticsPay
     versions_map.insert("appVersion".into(), json!(package.version.to_string()));
     versions_map.insert("platform".into(), json!(std::env::consts::OS));
     versions_map.insert("arch".into(), json!(std::env::consts::ARCH));
-    match crate::ally::ally_version(&app) {
-      Ok(value) => {
-        versions_map.insert("allyVersion".into(), json!(value));
-      }
-      Err(err) => {
-        versions_map.insert("allyVersionError".into(), json!(err));
-      }
-    }
     let versions_json =
       serde_json::to_vec_pretty(&Value::Object(versions_map)).map_err(|e| format!("Serialize versions failed: {}", e))?;
     writer
@@ -145,14 +137,6 @@ pub async fn pack_diagnostics_cmd(app: tauri::AppHandle, payload: DiagnosticsPay
 }
 
 #[tauri::command]
-pub async fn ally_version_cmd(app: tauri::AppHandle) -> Result<String, String> {
-  run_blocking(move || {
-    crate::ally::ally_version(&app)
-  })
-  .await
-}
-
-#[tauri::command]
 pub fn ally_get_data_dir(_app: tauri::AppHandle) -> Result<String, String> {
   Ok(crate::ally::ally_data_dir_path().to_string_lossy().to_string())
 }
@@ -165,22 +149,6 @@ pub fn ally_write_export(
   contents: String,
 ) -> Result<usize, String> {
   crate::ally::ally_write_file(&label, &filename, &contents)
-}
-
-#[tauri::command]
-pub async fn ally_embed_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
-  run_blocking(move || {
-    crate::ally::ally_embed(&app, &label)
-  })
-  .await
-}
-
-#[tauri::command]
-pub async fn ally_start_rag_cmd(app: tauri::AppHandle, label: String) -> Result<String, String> {
-  run_blocking(move || {
-    crate::ally::ally_start_rag(&app, &label)
-  })
-  .await
 }
 
 /// Reads what `ally_write_export` saved last, so questions can be answered from it.

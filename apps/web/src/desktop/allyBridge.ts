@@ -1,8 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import { call } from './call';
 
+/** Names the model that answers. Fails when there is none, so a "test" button can show why. */
 export async function allyVersion(): Promise<string> {
-  return await invoke<string>('ally_version_cmd');
+  const { running, model } = await ollamaStatus();
+  if (!running) throw new Error("Ollama is not running. Install it from ollama.com and start it.");
+  if (!model) throw new Error('Ollama has no chat model yet. Run "ollama pull llama3.1" once.');
+  return `Ollama (${model})`;
 }
 
 export async function allyGetDataDir(): Promise<string> {
@@ -13,12 +17,16 @@ export async function allyWriteExport(label: string, filename: string, contents:
   return await invoke<number>('ally_write_export', { label, filename, contents });
 }
 
-export async function allyEmbed(label: string = 'my_library'): Promise<string> {
-  return await invoke<string>('ally_embed_cmd', { label });
+const NO_INDEX = "Nothing to do: the AI reads the exported library directly.";
+
+/** @deprecated There is no index to build any more. Remove the step that calls this. */
+export async function allyEmbed(_label: string = 'my_library'): Promise<string> {
+  return NO_INDEX;
 }
 
-export async function allyStartRag(label: string = 'my_library'): Promise<string> {
-  return await invoke<string>('ally_start_rag_cmd', { label });
+/** @deprecated There is no index to start any more. Remove the step that calls this. */
+export async function allyStartRag(_label: string = 'my_library'): Promise<string> {
+  return NO_INDEX;
 }
 
 /** The AI features use an Ollama the user installed. Not running is a normal state to show, not an error. */
