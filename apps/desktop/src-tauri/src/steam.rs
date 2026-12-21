@@ -1486,10 +1486,29 @@ mod tests {
 
   #[test]
   fn errors_never_contain_the_api_key() {
-    // A closed port on this machine, so the request fails without leaving it.
-    let request = CLIENT.get("http://127.0.0.1:1/api").query(&[("key", "SECRETKEY"), ("steamid", "1")]);
-    let error = SteamError::from(request.send().unwrap_err()).to_string();
-    assert!(!error.contains("SECRETKEY"), "{error}");
+    use std::io::{Read, Write};
+    /// Answers one request on this machine, or none if there is no answer to give.
+    fn failure(answer: Option<&'static str>) -> String {
+      let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+      let url = format!("http://{}/api", listener.local_addr().unwrap());
+      std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 4096]);
+        if let Some(answer) = answer {
+          write!(stream, "HTTP/1.1 {answer}\r\ncontent-length: 4\r\nconnection: close\r\n\r\noops").unwrap();
+        }
+      });
+      let result = (|| -> SteamResult<Value> {
+        let query = [("key", "SECRETKEY"), ("steamid", "1")];
+        Ok(CLIENT.get(url).query(&query).send()?.error_for_status()?.json()?)
+      })();
+      result.unwrap_err().to_string()
+    }
+    for (answer, expected) in [(None, "HTTP error"), (Some("403 Forbidden"), "403"), (Some("200 OK"), "Parse error")] {
+      let error = failure(answer);
+      assert!(error.contains(expected), "{error}");
+      assert!(!error.contains("SECRETKEY"), "{error}");
+    }
   }
 
   use serde_json::json;
