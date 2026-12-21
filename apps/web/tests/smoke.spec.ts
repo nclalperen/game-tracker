@@ -25,6 +25,6 @@ test("library navigation smoke", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: /deals/i })).toBeVisible();
 
   await page.getByRole("link", { name: "Suggestions" }).click();
-  await expect(page.getByRole("heading", { level: 2, name: "AI Suggestions" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /ask ai/i })).toBeEnabled();
+  await expect(page.getByRole("heading", { level: 1, name: "What should I play next?" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Top pick" })).toBeVisible();
 });
