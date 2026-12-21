@@ -32,6 +32,21 @@ describe("computeDealScore", () => {
   });
 });
 
+describe("computeDealScore without a comparable price", () => {
+  it("leaves value out instead of guessing", () => {
+    const known = { discountPercent: 50, criticScore: 80 };
+    const unknown = computeDealScore(known);
+    expect(computeDealScore({ ...known, valuePerHour: 0.1 })).toBe(unknown);
+    expect(computeDealScore({ ...known, valuePerHour: 900 })).toBe(unknown);
+  });
+
+  it("keeps the score between 0 and 1", () => {
+    const best = { discountPercent: 100, criticScore: 100, wishlist: true, installed: true, saleEndsInDays: 0 };
+    expect(computeDealScore(best)).toBe(1);
+    expect(computeDealScore({ ...best, valuePerHour: 1, typicalValuePerHour: 2 })).toBe(1);
+  });
+});
+
 describe("typicalValuePerHour", () => {
   it("takes the median within each currency", () => {
     const typical = typicalValuePerHour([
@@ -42,6 +57,9 @@ describe("typicalValuePerHour", () => {
       { valuePerHour: 2, currency: "USD" },
       { valuePerHour: 0, currency: "USD" },
       { valuePerHour: null, currency: "EUR" },
+      { valuePerHour: 4, currency: "GBP" },
+      { valuePerHour: 5, currency: null },
+      { valuePerHour: 6 },
     ]);
     expect(Object.fromEntries(typical)).toEqual({ TRY: 20, USD: 1.5 });
   });

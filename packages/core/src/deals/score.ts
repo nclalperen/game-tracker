@@ -4,8 +4,8 @@ export type DealInput = {
   valuePerHour?: number | null;
   /**
    * What an hour usually costs in the same currency, from
-   * `typicalValuePerHour`. Without it, 3 units per hour counts as a good price
-   * whatever the currency, which undersells currencies such as TRY.
+   * `typicalValuePerHour`. Without it there is nothing to compare with, so
+   * value is left out of the score.
    */
   typicalValuePerHour?: number | null;
   criticScore?: number | null;
@@ -15,45 +15,39 @@ export type DealInput = {
   saleEndsInDays?: number | null;
 };
 
-const DEFAULT_GOOD_VALUE_PER_HOUR = 3;
+export const DEAL_WEIGHTS = {
+  discount: 0.45,
+  valuePerHour: 0.2,
+  critic: 0.15,
+  wishlist: 0.1,
+  installed: 0.05,
+  urgency: 0.05,
+};
 
 function positive(value: number | null | undefined): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-function valueShare(valuePerHour?: number | null, typical?: number | null): number {
-  const value = positive(valuePerHour);
-  if (value == null) return 0;
-  const reference = positive(typical);
-  return reference != null
-    ? Math.min(1, reference / value)
-    : Math.min(1, 1 / Math.max(1, value / DEFAULT_GOOD_VALUE_PER_HOUR));
-}
-
 export function computeDealScore(d: DealInput): number {
-  const weights = {
-    discount: 0.45,
-    valuePerHour: 0.2,
-    critic: 0.15,
-    wishlist: 0.1,
-    installed: 0.05,
-    urgency: 0.05,
-  };
-
   const discount = Math.max(0, Math.min(1, (d.discountPercent ?? 0) / 100));
-  const valuePerHour = valueShare(d.valuePerHour, d.typicalValuePerHour);
   const critic = Math.max(0, Math.min(1, (d.criticScore ?? 0) / 100));
-  const wishlist = d.wishlist ? 1 : 0;
-  const installed = d.installed ? 1 : 0;
   const urgency = d.saleEndsInDays != null ? Math.max(0, Math.min(1, (7 - d.saleEndsInDays) / 7)) : 0;
 
-  const score =
-    weights.discount * discount +
-    weights.valuePerHour * valuePerHour +
-    weights.critic * critic +
-    weights.wishlist * wishlist +
-    weights.installed * installed +
-    weights.urgency * urgency;
+  let score =
+    DEAL_WEIGHTS.discount * discount +
+    DEAL_WEIGHTS.critic * critic +
+    DEAL_WEIGHTS.wishlist * (d.wishlist ? 1 : 0) +
+    DEAL_WEIGHTS.installed * (d.installed ? 1 : 0) +
+    DEAL_WEIGHTS.urgency * urgency;
+
+  const value = positive(d.valuePerHour);
+  const typical = positive(d.typicalValuePerHour);
+  if (value != null && typical != null) {
+    score += DEAL_WEIGHTS.valuePerHour * Math.min(1, typical / value);
+  } else {
+    // Spread the missing weight over the other facts, so the scale stays 0 to 1.
+    score /= 1 - DEAL_WEIGHTS.valuePerHour;
+  }
 
   return Number(score.toFixed(3));
 }
@@ -62,19 +56,25 @@ export type PricePerHour = { valuePerHour?: number | null; currency?: string | n
 
 const currencyKey = (currency?: string | null) => (currency ?? "").trim().toUpperCase();
 
-/** Median price per hour for each currency code, so prices are only compared with their own kind. */
+/**
+ * Median price per hour for each currency code, so prices are only compared
+ * with their own kind. A currency with a single price has no median, because
+ * that price would only be compared with itself.
+ */
 export function typicalValuePerHour(prices: PricePerHour[]): Map<string, number> {
   const byCurrency = new Map<string, number[]>();
   for (const price of prices) {
     const value = positive(price.valuePerHour);
     if (value == null) continue;
     const key = currencyKey(price.currency);
+    if (!key) continue;
     const values = byCurrency.get(key);
     if (values) values.push(value);
     else byCurrency.set(key, [value]);
   }
   const medians = new Map<string, number>();
   for (const [key, values] of byCurrency) {
+    if (values.length < 2) continue;
     values.sort((a, b) => a - b);
     const mid = Math.floor(values.length / 2);
     medians.set(key, values.length % 2 ? values[mid] : (values[mid - 1] + values[mid]) / 2);
