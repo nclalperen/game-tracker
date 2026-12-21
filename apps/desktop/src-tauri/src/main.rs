@@ -26,7 +26,7 @@ fn main() {
     .plugin(tauri_plugin_process::init())
     .invoke_handler(tauri::generate_handler![
       commands::sessions_enable_cmd,
-      commands::sessions_now_playing_cmd,
+      commands::sessions_supported_cmd,
       hltb_search,
       hltb_clear_cache,
       get_steam_price_try,
@@ -50,7 +50,6 @@ fn main() {
       commands::ollama_status,
       commands::pack_diagnostics_cmd,
     ])
-    .setup(|app| { let _ = crate::sessions::sessions_enable(app.handle().clone(), true); Ok(()) })
     .run(tauri::generate_context!())
     .expect("error while running tauri application");
 }

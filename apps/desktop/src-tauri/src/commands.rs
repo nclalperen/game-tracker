@@ -900,15 +900,12 @@ fn jaccard_token_set(a: &str, b: &str) -> f64 {
 
 #[tauri::command]
 pub fn sessions_enable_cmd(app: tauri::AppHandle, enable: bool) -> Result<(), String> {
-  sessions::sessions_enable(app, enable)
+  sessions::set_enabled(app, enable)
 }
 
 #[tauri::command]
-
-pub fn sessions_now_playing_cmd() -> Result<Option<String>, String> {
-
-  Ok(sessions::sessions_now_playing())
-
+pub fn sessions_supported_cmd() -> bool {
+  sessions::SUPPORTED
 }
 
 #[cfg(test)]
