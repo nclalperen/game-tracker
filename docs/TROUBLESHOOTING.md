@@ -12,9 +12,9 @@
 - Symptom: “Timed out waiting ... from config.webServer”
 - Fix: free port 5173, which the test’s dev server needs, then run `pnpm test:e2e` again
 
-### Git LFS errors when pushing models
-- Symptom: GitHub rejects >100MB files (e.g., `.gguf`)
-- Fix: `git lfs install && git lfs track "*.gguf"` and rewrite history with `git lfs migrate import` per `docs/RELEASE.md`
+### AI answers do not work
+- Symptom: the desktop app reports that Ollama is not running or has no model
+- Fix: install [Ollama](https://ollama.com), start it, and download a chat model, for example `ollama pull llama3.1`
 
 ### Tauri prerequisites
 - Symptom: desktop build fails (platform toolchain missing)

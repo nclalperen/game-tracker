@@ -19,9 +19,8 @@ This project depends on the following open‑source libraries and external servi
 - Steam Web API — prices/news/profile (per Steam ToS)
 - OpenCritic — scores (via desktop bridge)
 
-## Local Models (optional)
-- Llama‑3.2‑1B‑Instruct (license per upstream)
-- bge‑base‑en‑v1.5 (license per upstream)
+## AI (optional)
+- Ollama and its models are installed by the user, each under its own license. The app includes neither.
 
 If you distribute binaries, ensure you comply with each upstream license and API ToS.
 

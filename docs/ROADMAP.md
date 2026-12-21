@@ -5,7 +5,6 @@
 - **Optional code signing** – Evaluate purchasing an org code-sign cert. Integrate signing step (signtool + notarisation) into release script when available.
 - **Install/onboarding improvements**
   - Warn first-run users about unsigned installer & how to bypass SmartScreen.
-  - Offer direct download instructions for LLM/Ally models if the bundle is trimmed.
 - **AI tuning**
   - Add caching to strict JSON retries to reduce repeated network calls.
   - Surface Ally transcript excerpts directly on the Suggestions page.
@@ -19,7 +18,6 @@
 - **Deal alerts** – Background notifications when wishlist items fall below a target price.
 - **AI suggestions**
   - Allow prompt templates per mode (coach/deals/QA) configurable in Settings.
-  - Experiment with local LLM fallback when offline.
 - **Chunk size reduction** – Split heavy bundles (RAWG, Dexie) into lazy chunks to shrink initial app load.
 
 ## Later (0.3+)

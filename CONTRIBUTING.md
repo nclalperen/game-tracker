@@ -9,6 +9,7 @@ Thanks for your interest in contributing! This document explains how to set up t
 - Desktop dev: `pnpm desktop:dev`
 - Lint: `pnpm lint`
 - Unit tests: `pnpm test`
+- Rust tests: `cargo test` in `apps/desktop/src-tauri`
 - E2E tests (local):
   - `pnpm -C apps/web exec playwright install chromium` (once; add `--with-deps` on Linux)
   - `pnpm test:e2e`
@@ -23,6 +24,7 @@ Thanks for your interest in contributing! This document explains how to set up t
 - [ ] Lint and build pass (`pnpm lint`, `pnpm build`)
 - [ ] Unit tests pass (`pnpm test`)
 - [ ] Smoke test passes (`pnpm test:e2e`)
+- [ ] For desktop changes: `cargo test` passes in `apps/desktop/src-tauri`
 - [ ] Updated docs when user‑visible changes occur
 
 ### Where Things Live

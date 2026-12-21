@@ -20,10 +20,12 @@ There are no macOS or Linux installers yet.
   - Covers: Steam → RAWG → IGDB → placeholder
   - Time-to-beat: HLTB vendor dataset → HLTB live → RAWG average
   - Scores: Metacritic vendor index → OpenCritic → RAWG aggregated
-- **Deals page** (owned titles hidden by default) and AI-powered suggestions
-  (desktop only; needs an AI backend you set up yourself)
+- **Deals page** (owned titles hidden by default) and suggestions for what to
+  play next. The desktop app can also ask an AI model on your own computer,
+  through an [Ollama](https://ollama.com) you install yourself
 - **Inline card details** that expand in place, fully keyboard accessible
-- **Windows session logger**: now-playing detection and session history
+- **Windows session logger** (off by default): now-playing detection and
+  session history
 - Dark mode, virtualized lists for large libraries, offline-first storage
   (IndexedDB via Dexie)
 
@@ -56,9 +58,10 @@ pnpm desktop:bundle   # Windows installer (run on Windows)
   not read. Never commit API keys. Vite embeds the key in the build, so
   installer builds stop if one is set.
 - Steam region/language and per-vendor toggles are configurable in Settings.
-- The experimental local LLM (`local-llm` Cargo feature) is off in normal
-  builds. Only it needs the models, about 950 MB in Git LFS. To clone without
-  them, set `GIT_LFS_SKIP_SMUDGE=1`.
+- Steam and OpenCritic lookups in the desktop app need your own keys too. See
+  `.env.example` for the names.
+- The repository still holds two model files that nothing uses, about 950 MB in
+  Git LFS. Set `GIT_LFS_SKIP_SMUDGE=1` when cloning to skip them.
 
 ## Testing
 
@@ -69,7 +72,14 @@ pnpm -C apps/web exec playwright install chromium    # once; add --with-deps on 
 pnpm test:e2e                                        # browser smoke test
 ```
 
-CI runs the same commands on every pull request and on pushes to `main`.
+For the desktop code, run `cargo check` and `cargo test` in
+`apps/desktop/src-tauri`. On Linux, install these packages first:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+```
+
+The CI workflow runs all of these on pull requests and on pushes to `main`.
 
 ## Releases
 
