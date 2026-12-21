@@ -37,6 +37,37 @@ describe("ZReply", () => {
     expect(parsed.results[0].rank).toBe(2);
     expect(parsed.results[0].reason.length).toBeGreaterThan(0);
   });
+
+  const result = { id: "abc", rank: 1, reason: "Top pick" };
+  const chart = { id: "c", title: "T", unit: "h", series: [{ name: "Main", points: [[0, 1]] }] };
+
+  it.each([
+    ["rank 0 becomes 1", { rank: 0 }, { rank: 1 }],
+    ["rank with extra text", { rank: "#3 pick" }, { rank: 3 }],
+    ["trimmed reason", { reason: "  Fun  " }, { reason: "Fun" }],
+    ["missing reason", { reason: undefined }, { reason: "Recommendation provided without extra context." }],
+    ["unknown keys dropped", { extra: true }, {}],
+  ])("accepts %s", (_name, input, output) => {
+    expect(ZReply.parse({ results: [{ ...result, ...input }] })).toEqual({
+      results: [{ ...result, ...output }],
+    });
+  });
+
+  it.each([
+    ["no results", {}],
+    ["results that are not a list", { results: result }],
+    ["empty id", { results: [{ ...result, id: "" }] }],
+    ["missing rank", { results: [{ id: "abc", reason: "Top pick" }] }],
+    ["rank without a number", { results: [{ ...result, rank: "first" }] }],
+    ["infinite rank", { results: [{ ...result, rank: Infinity }] }],
+    ["null reason", { results: [{ ...result, reason: null }] }],
+    ["notes that are not text", { results: [], notes: 5 }],
+    ["unknown chart unit", { results: [], charts: [{ ...chart, unit: "kg" }] }],
+    ["infinite chart point", { results: [], charts: [{ ...chart, series: [{ name: "Main", points: [[0, Infinity]] }] }] }],
+    ["chart point with three numbers", { results: [], charts: [{ ...chart, series: [{ name: "Main", points: [[0, 1, 2]] }] }] }],
+  ])("rejects %s", (_name, input) => {
+    expect(ZReply.safeParse(input).success).toBe(false);
+  });
 });
 
 describe("extractJsonCandidates", () => {
