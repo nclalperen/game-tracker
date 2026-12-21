@@ -23,8 +23,14 @@ function mapLibraryRow(r: any): AICandidate {
   };
   return {
     ...base,
+    gameId: r.identityId ?? null,
     features: computeFeatures(base),
   };
+}
+
+/** Deals store prices in minor units (cents, kuruş); everything here uses whole units. */
+function toMajor(minor: number | null | undefined): number | null {
+  return minor == null ? null : minor / 100;
 }
 
 function mapDealView(view: DealView): AICandidate {
@@ -36,7 +42,7 @@ function mapDealView(view: DealView): AICandidate {
     platform: "PC",
     ttbMainH: view.ttbMainH ?? null,
     criticScore: view.criticScore ?? null,
-    price: view.priceFinal ?? null,
+    price: toMajor(view.priceFinal),
     currencyCode: view.currency ?? null,
     tags: [],
     services: [],
@@ -47,11 +53,11 @@ function mapDealView(view: DealView): AICandidate {
   return {
     ...base,
     discountPercent: view.discountPercent ?? null,
-    final: view.priceFinal ?? null,
-    initial: view.priceInitial ?? null,
+    final: toMajor(view.priceFinal),
+    initial: toMajor(view.priceInitial),
     saleEndISO: view.saleEndISO ?? null,
     valuePerHour: view.valuePerHour ?? null,
-    wishlist: true,
+    wishlist: view.wishlist,
     features: computeFeatures(base),
   };
 }
