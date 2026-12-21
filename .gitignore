@@ -42,6 +42,7 @@ coverage/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/bin/ally/
 apps/desktop/src-tauri/bin/llama/
+apps/desktop/src-tauri/gen/schemas/linux-schema.json
 
 # OS / IDE
 .DS_Store

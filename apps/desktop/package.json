@@ -1,13 +1,11 @@
 {
-"name": "@tracker/desktop",
-"private": true,
-"type": "module",
-"scripts": {
-"tauri": "tauri",
-"tauri build": "tauri build",
-"tauri dev": "tauri dev"
-},
-"devDependencies": {
-"@tauri-apps/cli": "^2.0.0"
-}
+  "name": "@tracker/desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "~2.9.0"
+  }
 }
