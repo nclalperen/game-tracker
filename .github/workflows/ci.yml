@@ -5,117 +5,110 @@ on:
     branches: ["main"]
     tags: ["v*"]
   pull_request:
-  schedule:
-    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      # Also type-checks packages/core and apps/web.
+      - run: pnpm build
+      - run: pnpm test:unit
+      - run: pnpm -C apps/web exec playwright install --with-deps chromium
+      - run: pnpm test:e2e
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-report
+          path: apps/web/playwright-report
+          if-no-files-found: ignore
+
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.diff.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - id: diff
+        name: Decide whether the installer needs a build
+        run: |
+          desktop=true
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch && "$GITHUB_REF_TYPE" != tag ]]; then
+            git diff --quiet HEAD^1 HEAD -- apps/desktop .github/workflows/ci.yml && desktop=false
+          fi
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+
+  windows-installer:
+    needs: [test, changes]
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The models are Git LFS files and are not part of the installer.
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the app version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          if [[ "v$version" != "$GITHUB_REF_NAME" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in tauri.conf.json"
+            exit 1
+          fi
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm desktop:bundle
+      - name: Report installer size
+        working-directory: apps/desktop/src-tauri/target/release/bundle/msi
+        run: du -h -- *.msi | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-msi
+          path: apps/desktop/src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  draft-release:
+    needs: windows-installer
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
+      - uses: actions/download-artifact@v8
         with:
-          version: 10.18.1
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Ensure web workspace deps
-        run: pnpm -C apps/web install --frozen-lockfile
-
-      - name: Install Playwright browsers
-        run: pnpm -C apps/web dlx playwright install --with-deps
-
-      - name: Build workspace
-        run: pnpm -w build
-
-      - name: Run unit tests
-        run: pnpm -w test:unit
-
-      - name: Upload web dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: apps/web/dist
-          if-no-files-found: warn
-
-  e2e-nightly:
-    needs: build-and-test
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 10.18.1
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: "pnpm"
-
-      - name: Install dependencies
-        run: pnpm -w install --frozen-lockfile
-
-      - name: Install Playwright browsers
-        run: pnpm -C apps/web dlx playwright install --with-deps
-
-      - name: Run e2e tests (nightly)
-        run: pnpm -C apps/web test:e2e
-
-  tauri-release:
-    needs: build-and-test
-    if: startsWith(github.ref, 'refs/tags/')
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [ubuntu-latest, windows-latest, macos-13]
-    runs-on: ${{ matrix.platform }}
-    permissions:
-      contents: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v3
-        with:
-          version: 10.18.1
-
-      - name: Setup Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: "pnpm"
-
-      - name: Install deps
-        run: pnpm -w install --frozen-lockfile
-
-      - name: Build and upload Tauri bundles
-        uses: tauri-apps/tauri-action@v0
+          name: windows-msi
+          path: installers
+      - name: Create a draft release with the installer
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/desktop
-          tauriScript: pnpm tauri
-          tagName: ${{ github.ref_name }}
-          releaseName: Game Tracker ${{ github.ref_name }}
-          releaseDraft: true
-          includeDebug: false
-
-
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" installers/*.msi
+          --repo "$GITHUB_REPOSITORY" --draft --verify-tag
+          --title "Game Tracker $GITHUB_REF_NAME" --generate-notes
