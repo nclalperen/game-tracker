@@ -1,3 +1,3 @@
 # Screenshots
 
-Place `library.png`, `deals.png`, and `details.png` here for README embedding.
+`library.png`, `explore.png` and `details.png` are embedded in the README.

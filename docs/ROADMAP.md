@@ -1,7 +1,7 @@
 # Roadmap
 
 ## Short Term (0.1.x)
-- **macOS & Linux bundles** – Add CI jobs (or manual scripts) to produce `.dmg` / `.AppImage` alongside the Windows MSI. Update release automation to upload all three.
+- **macOS & Linux bundles** – Fix the platform builds, then add CI jobs that produce `.dmg` / `.AppImage` alongside the Windows MSI. Update release automation to upload all three.
 - **Optional code signing** – Evaluate purchasing an org code-sign cert. Integrate signing step (signtool + notarisation) into release script when available.
 - **Install/onboarding improvements**
   - Warn first-run users about unsigned installer & how to bypass SmartScreen.

@@ -1,67 +1,38 @@
 # Release Checklist
 
-## 1. Prerequisites
-- Node 18+, pnpm 9+
-- Rust stable (matching `rust-toolchain`)
-- Tauri prerequisites per platform (Xcode on macOS, GTK/WebKit on Linux, Visual Studio Build Tools on Windows)
-- Optional: code-signing cert (Windows) and Apple Developer IDs (macOS)
+Releases contain one file: an unsigned Windows MSI. macOS and Linux installers
+are on the [roadmap](ROADMAP.md).
 
-## 2. Build Commands
+## 1. Prepare
+- Set `version` in `apps/desktop/src-tauri/tauri.conf.json`. CI rejects a tag that does not match it.
+- Write `docs/RELEASE_NOTES_X.Y.Z.md`.
+- Check that `pnpm lint`, `pnpm build`, `pnpm test` and `pnpm test:e2e` pass.
+
+## 2. Tag
 ```
-pnpm install
-pnpm -C apps/web build
-# Windows bundle (MSI)
-pnpm tauri build
-# macOS bundle (run on macOS host)
-pnpm tauri build --target universal-apple-darwin
-# Linux bundle (run on Linux host)
-pnpm tauri build --target x86_64-unknown-linux-gnu
+git tag vX.Y.Z
+git push origin vX.Y.Z
 ```
-Artifacts: `apps/desktop/src-tauri/target/release/bundle/`.
+CI runs the tests, builds the MSI on Windows and creates a **draft** release with the MSI attached.
 
-## 3. Code Signing — Windows (optional)
-If you have a code-signing certificate, sign the MSI to avoid SmartScreen warnings. If you’re distributing unsigned (as in the open-source release), skip this section but communicate to users that Windows will flag the installer as an unknown publisher.
+## 3. Test the installer
+- Download the MSI from the draft release and install it on Windows.
+- Go through the scenarios in [`QA_SMOKE_0.1.0.md`](QA_SMOKE_0.1.0.md) and save the results as a new file.
 
-1. Import your `.pfx` or keep it accessible on disk.
-2. Sign the MSI:
-   ```powershell
-   signtool sign /f path\to\cert.pfx /p YOUR_PASSWORD /tr "http://timestamp.digicert.com" /td sha256 /fd sha256 "Game Tracker_0.1.0_x64_en-US.msi"
-   ```
-3. (Optional) Sign `tracker-desktop.exe` similarly.
+## 4. Publish
+- Replace the generated text with your release notes. Mention that the installer is unsigned: SmartScreen shows a warning, and users choose “More info” → “Run anyway”.
+- Publish the draft on GitHub.
+- Update the download line in `README.md`.
 
-## 4. macOS Notarization (run on macOS)
-1. Codesign `.app` with Developer ID + hardened runtime.
-2. Build `.dmg`/`.pkg` and notarize via `xcrun notarytool submit`.
-3. Staple ticket: `xcrun stapler staple Game\ Tracker.app`.
+## Build an installer without releasing
+- In CI: run the CI workflow by hand from the Actions tab and download the `windows-msi` artifact. Pull requests that change `apps/desktop` produce it too.
+- On Windows: run `pnpm install`, then `pnpm desktop:bundle`. The MSI is in `apps/desktop/src-tauri/target/release/bundle/msi/`.
 
-## 5. Updater Endpoint
-- Update `tauri.conf.json` → `plugins.updater.endpoints` with production URL.
-- Upload signed bundles + manifest to that endpoint.
-- Update `pubkey` if you rotate updater signing keys.
+## API keys
+Vite embeds `VITE_*` values in the app, where anyone can read them. Installer builds therefore stop if `VITE_RAWG_KEY` is set in the environment or in a `.env` file in the repository root.
 
-## 6. Documentation
-- Publish `docs/RELEASE_NOTES_0.1.0.md` (or merge into CHANGELOG).
-- Attach `docs/QA_SMOKE_0.1.0.md` to the release announcement.
+## Signing and updates
+See [`CODE_SIGNING.md`](CODE_SIGNING.md). Neither is set up yet.
 
-## 7. Final QA
-- Execute QA scenarios on each platform (sessions, wishlist, deals, suggestions, updater).
-- Verify Strict JSON ON/OFF behaviour and dark-mode UI.
-
-## 8. Tag & Publish
-```
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-### Note on large model files (Git LFS)
-If your repo includes large `.gguf` models, ensure they are tracked by Git LFS and not embedded in Git history:
-
-```
-git lfs install
-git lfs track "*.gguf"
-git add .gitattributes
-# If the files were already committed without LFS, rewrite history:
-git lfs migrate import --include="*.gguf" --include-ref=refs/heads/main
-git push --force-with-lease
-```
-GitHub rejects files >100 MB unless stored via LFS pointers. Collaborators must also `git lfs install`.
+## Model files (Git LFS)
+The `.gguf` files in `apps/desktop/src-tauri/models/` are only for the experimental `local-llm` Cargo feature. They are stored in Git LFS, which `.gitattributes` already configures. Run `git lfs install` once, then `git lfs pull` to download them.
