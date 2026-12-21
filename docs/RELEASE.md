@@ -8,7 +8,7 @@
 
 ## 2. Build Commands
 ```
-pnpm -w install
+pnpm install
 pnpm -C apps/web build
 # Windows bundle (MSI)
 pnpm tauri build

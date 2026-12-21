@@ -4,7 +4,7 @@ Thanks for your interest in contributing! This document explains how to set up t
 
 ### Quick Setup
 - Requirements: Node 20+, pnpm 10+, Rust (for desktop), Git LFS
-- Install deps: `pnpm -w install`
+- Install deps: `pnpm install`
 - Web dev: `pnpm -C apps/web dev`
 - Desktop dev: `pnpm -C apps/desktop tauri dev`
 - Unit tests: `pnpm -w test`
@@ -30,7 +30,7 @@ Thanks for your interest in contributing! This document explains how to set up t
 - `docs` — Release notes, roadmap, QA, release guide
 
 ### Security & Privacy
-- Don’t commit private API keys; use `.env.local`
+- Don’t commit private API keys; use `.env.local` in the repository root
 - Respect third‑party API terms (RAWG/HLTB/Steam/OpenCritic/Metacritic)
 
 ### Reporting Issues

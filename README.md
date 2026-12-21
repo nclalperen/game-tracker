@@ -42,7 +42,7 @@ docs/           architecture, release, QA, and troubleshooting docs
 Requirements: Node 20+, pnpm 10+, Git LFS; Rust toolchain for desktop builds.
 
 ```bash
-pnpm -w install                 # install workspace dependencies
+pnpm install                    # install all workspace dependencies
 pnpm -C apps/web dev            # web app dev server
 pnpm -C apps/desktop tauri dev  # desktop app (Tauri)
 pnpm -C apps/web build          # production web build
@@ -51,8 +51,9 @@ pnpm desktop:bundle             # desktop installers
 
 ### Environment & settings
 
-- RAWG media requires a key: create `apps/web/.env.local` with
-  `VITE_RAWG_KEY=...` (see the `.env.example` files). Never commit API keys.
+- RAWG media requires a key: copy `.env.example` to `.env.local` in the
+  repository root and set `VITE_RAWG_KEY`. An `.env.local` inside `apps/web` is
+  not read. Never commit API keys.
 - Steam region/language and per-vendor toggles are configurable in Settings.
 - Optional local LLM models (Llama-3.2-1B-Instruct, bge-base-en-v1.5) are
   tracked via Git LFS — see [`docs/RELEASE.md`](docs/RELEASE.md).

@@ -13,5 +13,5 @@
 SHA256 sums are attached alongside each asset by the CI workflow.
 
 ## Notes
-- RAWG media requires `VITE_RAWG_KEY` in `apps/web/.env.local` when building locally.
+- RAWG media requires `VITE_RAWG_KEY` in `.env.local` at the repository root when building locally.
 - Models / `.gguf` assets remain Git LFS pointers; run `git lfs install` before cloning.

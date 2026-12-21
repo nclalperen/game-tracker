@@ -26,7 +26,7 @@
 - AI Suggestions default to JSON-only responses; conversational replies now require toggling off “Strict JSON”.
 
 ## Upgrade Notes
-1. Run `pnpm -w install` (ensures web + desktop deps).
+1. Run `pnpm install` (ensures web + desktop deps).
 2. Build web via `pnpm -C apps/web build`.
 3. Produce Windows MSI `pnpm tauri build` (already done for this release).
 4. (Optional) Build platform-specific bundles on macOS / Linux before publishing.
