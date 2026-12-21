@@ -330,6 +330,7 @@ pub fn ally_start_rag(app: &tauri::AppHandle, label: &str) -> Result<String, Str
   exec_with_stdin(app, &["start_rag", checked_name(label)?], None, Duration::from_secs(30))
 }
 
+#[allow(dead_code)]
 pub fn ally_chat(
   app: &tauri::AppHandle,
   session: &str,

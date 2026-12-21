@@ -35,7 +35,8 @@ use crate::steam::{
 
 };
 
-use crate::local_llm;
+use crate::error::CommandError;
+use crate::ollama::{self, OllamaStatus, OLLAMA_URL};
 use crate::sessions;
 use tauri::Manager;
 use chrono::Utc;
@@ -182,32 +183,20 @@ pub async fn ally_start_rag_cmd(app: tauri::AppHandle, label: String) -> Result<
   .await
 }
 
+/// Reads what `ally_write_export` saved last, so questions can be answered from it.
 #[tauri::command]
-pub async fn ally_chat_cmd(
-  app: tauri::AppHandle,
-  session: String,
-  message: String,
-  allow_web: bool,
-) -> Result<String, String> {
-  run_blocking(move || {
-    crate::ally::ally_chat(&app, &session, &message, allow_web)
-  })
-  .await
+pub async fn ally_chat_cmd(message: String) -> Result<String, CommandError> {
+  let read = |file: &str| -> Value {
+    let path = crate::ally::ally_data_dir_path().join("my_library").join(file);
+    fs::read(path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+  };
+  let library = ollama::describe_library(&read("library.json"), &read("prices.json"));
+  ollama::chat(OLLAMA_URL, &message, library.as_deref()).await
 }
 
 #[tauri::command]
-pub async fn local_llm_chat_cmd(prompt: String) -> Result<String, String> {
-  local_llm::chat(&prompt).await
-}
-
-#[tauri::command]
-pub async fn local_llm_embed_cmd(texts: Vec<String>) -> Result<Vec<Vec<f32>>, String> {
-  local_llm::embed(&texts).await
-}
-
-#[tauri::command]
-pub fn local_llm_detect_cmd() -> Result<crate::local_llm::DetectInfo, String> {
-  Ok(crate::local_llm::detect())
+pub async fn ollama_status() -> OllamaStatus {
+  ollama::status(OLLAMA_URL).await
 }
 
 const HLTB_CACHE_FILE: &str = "hltb_cache.json";

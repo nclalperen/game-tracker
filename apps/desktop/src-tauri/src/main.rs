@@ -3,7 +3,8 @@
 mod commands;
 mod ally;
 mod steam;
-mod local_llm;
+mod error;
+mod ollama;
 mod sessions;
 mod vdf;
 use commands::{
@@ -49,10 +50,8 @@ fn main() {
       commands::ally_embed_cmd,
       commands::ally_start_rag_cmd,
       commands::ally_chat_cmd,
+      commands::ollama_status,
       commands::pack_diagnostics_cmd,
-      commands::local_llm_chat_cmd,
-      commands::local_llm_embed_cmd,
-      commands::local_llm_detect_cmd,
     ])
     .setup(|app| { let _ = crate::sessions::sessions_enable(app.handle().clone(), true); Ok(()) })
     .run(tauri::generate_context!())
