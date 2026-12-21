@@ -18,6 +18,6 @@
 - Windows MSI remains unsigned (open‑source). See `docs/RELEASE.md` and `docs/CODE_SIGNING.md`.
 
 ## Upgrade
-- No action required. Optionally add `apps/web/.env.local` with your RAWG key to enable online media:
+- No action required. Optionally add `.env.local` in the repository root with your RAWG key to enable online media:
   - `VITE_RAWG_KEY=YOUR_KEY`
 

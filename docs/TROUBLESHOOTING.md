@@ -2,7 +2,7 @@
 
 ### RAWG key missing
 - Symptom: console warns “RAWG API key (VITE_RAWG_KEY) is not configured.”
-- Fix: create `apps/web/.env.local` with `VITE_RAWG_KEY=...`, restart dev server
+- Fix: set `VITE_RAWG_KEY=...` in `.env.local` at the repository root (not in `apps/web`), then restart the dev server
 
 ### Steam wishlist/library empty
 - Symptom: importer reports private or sign‑in required
