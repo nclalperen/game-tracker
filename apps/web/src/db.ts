@@ -1,5 +1,6 @@
 import Dexie, { Table } from "dexie";
 import type { Account, Identity, LibraryItem, Member } from "@tracker/core";
+import { clearPreferences } from "@/utils/preferences";
 import { mirroredPriceChanges, withBothPriceNames } from "@/utils/price";
 
 /**
@@ -346,6 +347,17 @@ export type ApiKeyRow = { name: string; value: string };
 
 /** Tables that belong to this device: never exported, and left alone by a restore. */
 export const DEVICE_ONLY_TABLES: readonly string[] = ["apiKeys"];
+
+/** Downloaded information that the app can fetch again. */
+const DOWNLOAD_TABLES = [
+  "rawgGames",
+  "rawgLists",
+  "steamApps",
+  "steamNews",
+  "steamPlayerCounts",
+  "steamPrices",
+  "steamSchemas",
+] as const;
 
 class GTDb extends Dexie {
   identities!: Table<Identity, string>;
@@ -953,73 +965,32 @@ export async function upsertRawgGame(game: RawgGameCache): Promise<void> {
   }
   await db.rawgGames.put(merged);
 }
-/** Clear all app data (used by the "Clear Profile" button). */
+/**
+ * Delete everything the user has stored: every table, plus the preferences kept
+ * in localStorage. It works from `db.tables`, so new tables are always included.
+ */
 export async function clearAllData() {
-  await db.transaction(
-    "rw",
-    [
-      db.members,
-      db.accounts,
-      db.identities,
-      db.library,
-      db.settings,
-      db.rawgGames,
-      db.steamProfiles,
-      db.steamOwned,
-      db.steamApps,
-      db.steamPrices,
-      db.steamNews,
-      db.steamAchievements,
-      db.steamRecent,
-      db.steamSchemas,
-      db.steamPlayerCounts,
-      db.sessions,
-    ],
-    async () => {
-      await db.members.clear();
-      await db.accounts.clear();
-      await db.identities.clear();
-      await db.library.clear();
-      await db.settings.clear();
-      await db.rawgGames.clear();
-      await db.steamProfiles.clear();
-      await db.steamOwned.clear();
-      await db.steamApps.clear();
-      await db.steamPrices.clear();
-      await db.steamNews.clear();
-      await db.steamAchievements.clear();
-      await db.steamRecent.clear();
-      await db.steamSchemas.clear();
-      await db.steamPlayerCounts.clear();
-      await db.sessions.clear();
-    },
-  );
+  await db.transaction("rw", db.tables, async () => {
+    for (const table of db.tables) {
+      await table.clear();
+    }
+  });
+  clearPreferences();
+}
+
+/** Remove downloaded game information. Nothing the user entered is touched. */
+export async function clearDownloads(): Promise<void> {
+  const tables = DOWNLOAD_TABLES.map((name) => db.table(name));
+  await db.transaction("rw", tables, async () => {
+    for (const table of tables) {
+      await table.clear();
+    }
+  });
 }
 
 /** Run a safe RW transaction across all tables. */
 export async function withRW<T>(fn: () => Promise<T>) {
-  return db.transaction(
-    "rw",
-    [
-      db.members,
-      db.accounts,
-      db.identities,
-      db.library,
-      db.settings,
-      db.rawgGames,
-      db.steamProfiles,
-      db.steamOwned,
-      db.steamApps,
-      db.steamPrices,
-      db.steamNews,
-      db.steamAchievements,
-      db.steamRecent,
-      db.steamSchemas,
-      db.steamPlayerCounts,
-      db.sessions,
-    ],
-    fn,
-  );
+  return db.transaction("rw", db.tables, fn);
 }
 
 const ENRICH_SESSION_KEY = "import_enrich_session";
@@ -1620,6 +1591,14 @@ export async function updatePlan(id: number, steps: PlanStep[]): Promise<void> {
     steps: normalizedSteps,
     updatedAtISO,
     doneCount: computeDoneCount(normalizedSteps),
+  });
+}
+
+/** Forget what was played and when, and which program belongs to which game. */
+export async function clearSessionHistory(): Promise<void> {
+  await db.transaction("rw", db.sessions, db.settings, async () => {
+    await db.sessions.clear();
+    await setSessionsExeMap({});
   });
 }
 
