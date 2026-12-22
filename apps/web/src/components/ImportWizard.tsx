@@ -157,6 +157,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   /** The last import: entries it added, and rows it left out. The other rows were there before. */
   const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
   const [autoStartEnrich, setAutoStartEnrich] = useState(true);
+  /** Whether the games of the last import joined a look-up that was unfinished. */
+  const [joinedLookUp, setJoinedLookUp] = useState(false);
   const [steamId, setSteamId] = useState<string | null>(null);
   const [steamRegion, setSteamRegion] = useState("us");
   const [steamLanguage, setSteamLanguage] = useState("en");
@@ -178,6 +180,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const lastFile = useRef({ name: "", text: "" });
   /** Whether a file was loaded since the last click on "Import from Steam". */
   const fileChosenLast = useRef(false);
+  /** The rows that were given to the look-up last. */
+  const startedRows = useRef<EnrichRow[] | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   /** The step in which the last click began, for the second click of a double click. */
   const clickedStep = useRef<Step | null>(null);
@@ -213,14 +217,16 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       return;
     }
     setError(null);
+    // An import that is under way goes on where it was.
+    if (step === "map" || step === "review") return;
     if (snapshot.sessionId) {
       setStep("enrich");
     } else if (!rawRows.length) {
       setStep("source");
     }
-    // Not when the rows change: games from Steam replace those of a file, and go on to the review.
+    // Only when the window opens: a look-up that starts or ends moves nobody, and neither do games from Steam.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, snapshot.sessionId]);
+  }, [open]);
 
   // The library can change while the window is closed, so each visit to the review reads it again.
   // A layout effect, so that the old state is not even drawn once.
@@ -687,6 +693,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       }
       setOutcome({ added: result.newEntries, notImported: result.notImported.length });
       const identityById = new Map(result.identities.map((identity) => [identity.id, identity]));
+      setJoinedLookUp(false);
       setPendingEnrichRows(
         result.library.map((item) => ({
           id: item.id,
@@ -711,10 +718,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Nothing to enrich.");
       return;
     }
-    if (snapshot.sessionId) {
-      setError("Enrichment already running. Pause or halt it first.");
-      return;
-    }
+    // The auto start asks again when the look-up begins, before these rows are cleared below.
+    if (startedRows.current === pendingEnrichRows) return;
+    startedRows.current = pendingEnrichRows;
+    setJoinedLookUp(Boolean(snapshot.sessionId));
     start(pendingEnrichRows);
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
@@ -874,7 +881,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             onUseFileValuesChange={setUseFileValues}
             leftOut={leftOut}
             onLeftOutChange={setLeftOut}
-            onBack={() => goBack("map")}
+            onBack={() => goBack(rawRows.length ? "map" : "source")}
             onImport={handleImport}
             importing={importing}
             autoStart={autoStartEnrich}
@@ -887,6 +894,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             pendingRows={pendingEnrichRows}
             outcome={outcome}
             autoStart={autoStartEnrich}
+            joinedLookUp={joinedLookUp}
             onStart={handleStartEnrichment}
             onClose={handleClose}
             onReset={resetWizard}
@@ -1381,6 +1389,7 @@ function EnrichStep({
   pendingRows,
   outcome,
   autoStart,
+  joinedLookUp,
   onStart,
   onClose,
   onReset,
@@ -1392,6 +1401,7 @@ function EnrichStep({
   pendingRows: EnrichRow[];
   outcome: { added: number; notImported: number };
   autoStart: boolean;
+  joinedLookUp: boolean;
   onStart: () => void;
   onClose: () => void;
   onReset: () => void;
@@ -1405,14 +1415,14 @@ function EnrichStep({
   const rowsRemaining = snapshot.queue.filter(
     (row) => row.status === "pending" || row.status === "paused" || row.status === "fetching",
   ).length;
-  const readyToStart = pendingRows.length > 0 && !hasSession;
+  const readyToStart = pendingRows.length > 0;
   const sessionActive = Boolean(snapshot.sessionId && !snapshot.finished);
 
   useEffect(() => {
-    if (autoStart && pendingRows.length && !hasSession && isTauri) {
+    if (autoStart && pendingRows.length && isTauri) {
       onStart();
     }
-  }, [autoStart, pendingRows.length, hasSession, onStart]);
+  }, [autoStart, pendingRows.length, onStart]);
 
   const handleHalt = () => {
     halt();
@@ -1433,7 +1443,7 @@ function EnrichStep({
             </span>
           )}
         </header>
-        {!hasSession && pendingRows.length > 0 && (
+        {pendingRows.length > 0 && (
           <p className="text-sm text-zinc-600">
             {describeImported(pendingRows.length, outcome.added)}
           </p>
@@ -1453,6 +1463,11 @@ function EnrichStep({
         {hasSession && snapshot.halted && (
           <p className="text-xs text-amber-600">
             Session halted. Resume here or from Settings when you are ready to finish.
+          </p>
+        )}
+        {hasSession && snapshot.paused && joinedLookUp && (
+          <p className="text-sm text-zinc-600">
+            The games of your last import wait with the others until you press "Resume".
           </p>
         )}
         {!hasSession && !pendingRows.length && (
@@ -1595,10 +1610,9 @@ function EnrichStep({
           type="button"
           className="btn-ghost"
           onClick={onReset}
-          disabled={sessionActive}
           title={
             sessionActive
-              ? "Cancel or finish the running session before resetting."
+              ? "Start a new import. The look-up stays as it is."
               : "Reset the wizard to start a fresh import."
           }
         >

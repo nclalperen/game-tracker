@@ -14,6 +14,7 @@ import {
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { getKeyStatuses, isMissingKeyError } from "@/state/apiKeys";
+import { importReviewLeft, isImportReviewOpen } from "@/state/importReview";
 import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
@@ -130,6 +131,8 @@ class EnrichmentRunner {
   private currentRowId: string | null = null;
   private processing: Promise<void> | null = null;
   private resumeResolvers: Array<() => void> = [];
+  /** Tells the loop that games joined, so that they don't wait for the ones being looked up. */
+  private gamesJoined = () => {};
   private recent: EnrichRowSummary[] = [];
   private message: string | null = null;
   private finished = false;
@@ -207,10 +210,20 @@ class EnrichmentRunner {
   private async applySteamPrice(row: InternalRow, region: string, price: number, currency: string, store = false) {
     if (!Number.isFinite(price)) return;
     try {
-      const used = await saveForRegion(region, async () => {
-        await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
-        if (store) await saveSteamPrice(row.appid!, price, currency);
-      });
+      let used: boolean;
+      let reviewOpened: boolean;
+      do {
+        // The import review shows prices, and an import stops if one has changed since. So they wait for it.
+        await noImportReview();
+        reviewOpened = false;
+        used = await saveForRegion(region, async () => {
+          // A review that opens after this line reads the library once this is saved.
+          reviewOpened = isImportReviewOpen();
+          if (reviewOpened) return;
+          await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
+          if (store) await saveSteamPrice(row.appid!, price, currency);
+        });
+      } while (reviewOpened);
       if (!used) {
         appendMessage(row, "Steam price: left out, because the region was changed.");
         return;
@@ -256,8 +269,13 @@ class EnrichmentRunner {
     return this.snapshot;
   }
 
+  /** Looks the games up. If a look-up is unfinished, they join it, and it stays paused or halted if it is. */
   async start(rows: EnrichRow[]) {
     if (!rows.length) return;
+    if (this.sessionId && isTauri) {
+      this.join(rows);
+      return;
+    }
     this.cancel();
     this.touchedIdentityIds.clear();
     this.halted = false;
@@ -307,27 +325,47 @@ class EnrichmentRunner {
     this.phase = "init";
     this.initStartedAt = now;
     this.clearPendingActiveTimer();
-    this.queue = rows.map<InternalRow>((row) => ({
-      id: row.id,
-      identityId: row.identityId,
-      title: row.title,
-      appid: row.appid,
-      status: "pending",
-      updatedAt: now,
-      price: null,
-      currencyCode: null,
-      ttb: null,
-      ttbSource: undefined,
-      ocScore: null,
-      mcScore: null,
-      message: null,
-      attempts: { steam: 0, hltb: 0, oc: 0 },
-      criticScoreSource: undefined,
-      stage: "vendor",
-    }));
+    this.queue = rows.map((row) => newRow(row, now));
     this.recent = [];
     this.emit();
     this.ensureProcessing();
+  }
+
+  /** Adds games to the unfinished look-up, each entry once. */
+  private join(rows: EnrichRow[]) {
+    const now = Date.now();
+    const known = new Map(this.queue.map((row) => [row.id, row]));
+    const added: InternalRow[] = [];
+    for (const row of rows) {
+      const waiting = known.get(row.id);
+      if (waiting && waiting.status !== "done") {
+        // The import gave the game a Steam number, so now there is a price to ask for.
+        if (row.appid && !waiting.appid) {
+          waiting.appid = row.appid;
+          waiting.stage = "vendor";
+        }
+        continue;
+      }
+      // One that is done is looked up again, as by an import after the look-up.
+      if (waiting) this.queue.splice(this.queue.indexOf(waiting), 1);
+      added.push(newRow(row, now));
+    }
+    // The fallback sources come last, after the other sources of every game.
+    const fallback = this.queue.findIndex((row) => row.stage === "fallback" && row.status !== "done");
+    this.queue.splice(fallback < 0 ? this.queue.length : fallback, 0, ...added);
+    this.openCriticRefused = false;
+    this.lastUpdated = now;
+    this.emit();
+    if (this.paused) return;
+    this.gamesJoined();
+    this.wake();
+    this.ensureProcessing();
+  }
+
+  private wake() {
+    const listeners = [...this.resumeResolvers];
+    this.resumeResolvers = [];
+    listeners.forEach((resolve) => resolve());
   }
 
   pause() {
@@ -377,9 +415,7 @@ class EnrichmentRunner {
         this.initStartedAt = Date.now();
       }
     }
-    const listeners = [...this.resumeResolvers];
-    this.resumeResolvers = [];
-    listeners.forEach((resolve) => resolve());
+    this.wake();
     this.emit();
     this.ensureProcessing();
   }
@@ -470,7 +506,8 @@ class EnrichmentRunner {
       }
 
       try {
-        await Promise.race(workers);
+        const joined = new Promise<void>((resolve) => (this.gamesJoined = resolve));
+        await Promise.race([...workers, joined]);
       } catch {
         // errors handled per worker
       }
@@ -578,9 +615,14 @@ class EnrichmentRunner {
 
     const stage: EnrichRowStage = row.stage ?? "vendor";
     row.stage = stage;
+    const appid = row.appid;
 
     if (stage === "vendor") {
       const outcome = await this.runVendorStage(row, identityDoc, identityPlatform);
+      if (outcome !== "paused" && row.appid !== appid) {
+        this.enqueueAgain(row);
+        return "done";
+      }
       if (outcome === "fallback") {
         this.enqueueFallback(row);
         return "done";
@@ -600,6 +642,10 @@ class EnrichmentRunner {
     }
 
     const outcome = await this.runFallbackStage(row, identityDoc);
+    if (outcome === "done" && row.appid !== appid) {
+      this.enqueueAgain(row);
+      return "done";
+    }
     if (outcome === "done") {
       this.finalizeRow(row);
     }
@@ -703,8 +749,11 @@ class EnrichmentRunner {
           if ((!identityDoc?.platform || identityDoc.platform === "unknown") && mc.platform) {
             const mapped = canonicalToIdentityPlatform(mc.platform);
             if (mapped) {
-              updates.platform = mapped as any;
               identityPlatform = mapped;
+              // The import review shows platforms too, and the import may fill this one.
+              await noImportReview();
+              const own = (await db.identities.get(row.identityId))?.platform;
+              if (!own || own === "unknown") updates.platform = mapped as any;
             }
           }
           if (
@@ -945,6 +994,14 @@ class EnrichmentRunner {
 
     void this.flagIdentityPartial(row);
     this.requestActiveTransition();
+    this.emit();
+  }
+
+  /** For a game that got its Steam number while it was looked up. */
+  private enqueueAgain(row: InternalRow) {
+    row.stage = "vendor";
+    row.status = "pending";
+    row.updatedAt = Date.now();
     this.emit();
   }
 
@@ -1212,6 +1269,32 @@ function applyTtb(
   row.ttb = hours;
   row.ttbSource = source;
   return true;
+}
+
+function newRow(row: EnrichRow, now: number): InternalRow {
+  return {
+    id: row.id,
+    identityId: row.identityId,
+    title: row.title,
+    appid: row.appid,
+    status: "pending",
+    updatedAt: now,
+    price: null,
+    currencyCode: null,
+    ttb: null,
+    ttbSource: undefined,
+    ocScore: null,
+    mcScore: null,
+    message: null,
+    attempts: { steam: 0, hltb: 0, oc: 0 },
+    criticScoreSource: undefined,
+    stage: "vendor",
+  };
+}
+
+/** Resolves once no import review is on screen. */
+async function noImportReview() {
+  while (isImportReviewOpen()) await importReviewLeft();
 }
 
 function appendMessage(row: InternalRow, text: string) {

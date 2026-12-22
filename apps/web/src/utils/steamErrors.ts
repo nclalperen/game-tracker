@@ -14,5 +14,9 @@ export function describeSteamError(error: unknown, fallback: string): string {
   if (/\b(401|403)\b/.test(raw)) {
     return "Steam refused the request. Check your Steam key in Settings, and that your profile is public.";
   }
+  // A game without the parts it should have breaks the code that reads it, and an error without a text has none to show.
+  if (error instanceof TypeError || /^\s*(\[object \w+\]|undefined|null)\s*$/.test(raw)) {
+    return "The app could not read Steam's answer. Try again in a few minutes.";
+  }
   return withoutUrlParameters(raw) || fallback;
 }
