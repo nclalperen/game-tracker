@@ -124,7 +124,8 @@ const INTRO =
 /** Makes a box at least as high as the texts in its `data-room` and `data-intro`, so that they move nothing when they come. */
 const ROOM =
   "grid before:invisible before:content-[attr(data-room)] before:[grid-area:1/1] after:invisible after:content-[attr(data-intro)] after:[grid-area:1/1]";
-const RED_BOX = "rounded-md border border-red-300 bg-red-50 px-3 py-2";
+/** Narrower at the sides on a phone, so that a short Steam error takes two lines and fits in the room. */
+const RED_BOX = "rounded-md border border-red-300 bg-red-50 px-2 py-2 sm:px-3";
 
 const NO_WORDS: FileWord[] = [];
 const NO_PICKS: ReadonlyMap<string, string> = new Map();
