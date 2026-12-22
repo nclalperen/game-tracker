@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Modal from "./Modal";
 import {
   db,
+  getPriceCurrency,
   getSetting,
   replaceSteamOwnedRows,
   replaceSteamRecentRows,
@@ -36,6 +37,10 @@ import {
   type Account,
   nanoid,
 } from "@tracker/core";
+import { CurrencySelect } from "@/components/settings/ui";
+import { isBackupContent } from "@/utils/backup";
+import { normalizeCurrencyCode } from "@/utils/currency";
+import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
   startWishlistSync,
@@ -76,6 +81,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [fileName, setFileName] = useState<string>("");
   const [rawRows, setRawRows] = useState<IncomingRow[]>([]);
   const [fieldMap, setFieldMap] = useState<FieldMap>({});
+  const [priceCurrency, setPriceCurrency] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +169,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       let rows: IncomingRow[];
       if (file.name.endsWith(".json")) {
         const parsed = JSON.parse(text);
+        if (isBackupContent(parsed)) {
+          throw new Error("This is a Game Tracker backup. Restore it in Settings, under Keys and data.");
+        }
         if (!Array.isArray(parsed)) {
           throw new Error("JSON import expects an array of rows.");
         }
@@ -178,24 +187,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setRawRows(rows);
       const guessed = guessFieldMap(rows);
       setFieldMap(guessed);
+      const inFile = currenciesInFile(rows);
+      setPriceCurrency(inFile.length ? (inFile.length === 1 ? inFile[0] : null) : await getPriceCurrency());
       setStep("map");
       setError(null);
     } catch (err: any) {
       setError(err?.message || "Failed to read file.");
     }
-  };
-
-  const formatSteamError = (err: unknown, fallback: string) => {
-    const raw =
-      typeof err === "string" ? err : (err as { message?: string })?.message ?? fallback;
-    if (typeof raw !== "string") return fallback;
-    if (raw.toLowerCase().includes("player not found")) {
-      return "Steam could not find that profile. Update the saved Steam ID in Settings and ensure the profile is public.";
-    }
-    if (raw.toLowerCase().includes("missing") && raw.toLowerCase().includes("api key")) {
-      return "Steam API key is not configured. Add STEAM_WEB_API_KEY in your desktop environment.";
-    }
-    return raw;
   };
 
   const handleSteamWishlistImport = useCallback(async () => {
@@ -238,7 +236,6 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       updateWishlistSync("Saving items…", { current: 0, total: wishlistRows.length });
       const timestamp = new Date().toISOString();
       const items: WishlistItem[] = wishlistRows.map((row) => {
-        const currency = (row.currency ?? region).toUpperCase();
         return {
           appid: row.appId,
           title: row.title,
@@ -247,7 +244,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           notes: null,
           source: "steam",
           platform: null,
-          currency,
+          currency: normalizeCurrencyCode(row.currency),
           initial: row.initial ?? null,
           final: row.final ?? null,
           discountPercent: row.discountPercent ?? null,
@@ -266,13 +263,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         message: `Synced ${items.length} item${items.length === 1 ? "" : "s"}.`,
       });
     } catch (err) {
-      const message = formatSteamError(err, "Steam wishlist import failed.");
+      const message = describeSteamError(err, "Steam wishlist import failed.");
       setError(message);
       finishWishlistSync({ success: false, message });
     } finally {
       setSteamWishlistImporting(false);
     }
-  }, [steamId, steamRegion, steamLanguage, formatSteamError, ensureSteamId, getSteamWishlist, setSetting, upsertWishlist]);
+  }, [steamId, steamRegion, steamLanguage]);
 
   const handleSteamImport = async () => {
     if (!isTauri) {
@@ -442,7 +439,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setAutoStartEnrich(true);
       setStep("review");
     } catch (err: any) {
-      setError(formatSteamError(err, "Steam import failed."));
+      setError(describeSteamError(err, "Steam import failed."));
     } finally {
       setSteamImporting(false);
     }
@@ -459,6 +456,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     try {
       const bundle = rowsToEntities(rawRows, fieldMap);
+      if (priceCurrency) {
+        for (const item of bundle.library) {
+          if (item.price != null || item.priceTRY != null) item.currencyCode = priceCurrency;
+        }
+      }
       if (!bundle.library.length) {
         setError("Import produced no library rows.");
         return;
@@ -561,6 +563,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             columns={columns}
             fieldMap={fieldMap}
             onChange={setFieldMap}
+            fileCurrencies={currenciesInFile(rawRows)}
+            priceCurrency={priceCurrency}
+            onPriceCurrencyChange={setPriceCurrency}
             onBack={() => setStep("source")}
             onNext={buildPreview}
           />
@@ -722,12 +727,18 @@ function MapStep({
   columns,
   fieldMap,
   onChange,
+  fileCurrencies,
+  priceCurrency,
+  onPriceCurrencyChange,
   onBack,
   onNext,
 }: {
   columns: string[];
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
+  fileCurrencies: string[];
+  priceCurrency: string | null;
+  onPriceCurrencyChange: (code: string | null) => void;
   onBack: () => void;
   onNext: () => void;
 }) {
@@ -778,6 +789,22 @@ function MapStep({
           </label>
         ))}
       </div>
+
+      {fieldMap.priceTRY ? (
+        <div className="space-y-1 border-t border-zinc-200 pt-4">
+          <CurrencySelect
+            label="Prices in this file are in"
+            value={priceCurrency}
+            placeholder="Not sure"
+            onChange={onPriceCurrencyChange}
+          />
+          <p className="text-sm text-zinc-600">
+            {fileCurrencies.length > 1 && !priceCurrency
+              ? `This file mixes ${fileCurrencies.join(", ")}. The prices will be imported without a currency.`
+              : "Amounts are kept as they are. If you are not sure, you can set the currency later in Settings."}
+          </p>
+        </div>
+      ) : null}
 
       <div className="flex justify-between pt-2">
         <button type="button" className="btn-ghost" onClick={onBack}>
@@ -1135,6 +1162,18 @@ function statusLabel(status: EnrichStatus) {
     default:
       return status;
   }
+}
+
+/** The different currency codes found in a file's currency column, if it has one. */
+function currenciesInFile(rows: IncomingRow[]): string[] {
+  const codes = new Set<string>();
+  for (const row of rows) {
+    for (const [column, value] of Object.entries(row)) {
+      const code = /currency/i.test(column) ? normalizeCurrencyCode(value) : null;
+      if (code) codes.add(code);
+    }
+  }
+  return [...codes].sort();
 }
 
 function guessFieldMap(rows: IncomingRow[]): FieldMap {
