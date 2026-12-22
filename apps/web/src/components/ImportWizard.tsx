@@ -177,7 +177,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     } else if (!rawRows.length) {
       setStep("source");
     }
-  }, [open, snapshot.sessionId, rawRows.length]);
+    // Not when the rows change: games from Steam replace those of a file, and go on to the review.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, snapshot.sessionId]);
 
   // The library can change while the window is closed, so each visit to the review reads it again.
   // A layout effect, so that the old state is not even drawn once.
