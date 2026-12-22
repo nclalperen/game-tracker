@@ -60,17 +60,49 @@ test("a spreadsheet can be imported from the start panel in the chosen currency"
   expect(library.find((row) => row.price == null)?.currencyCode).toBeUndefined();
 });
 
-test("a file with several currencies is not given one", async ({ page }) => {
+test("a file keeps each row's currency and hours, and says what it leaves out", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("Currency for new prices").selectOption("USD");
   await page.getByRole("button", { name: "Choose a file" }).click();
   await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
     name: "games.csv",
     mimeType: "text/csv",
-    buffer: Buffer.from("title,price,currencyCode\nTunic,30,EUR\nCeleste,20,usd\n"),
+    buffer: Buffer.from(
+      [
+        "Title,Price Currency,Price,Hours played,Last played,Notes",
+        'Half-Life,EUR,"19,99",11,2025-01-02,great',
+        "Half-Life 2,try,299,,2025-01-02,",
+        "Celeste,,20,1.5,2025-01-02,",
+        ",,5,,,no title here",
+      ].join("\n"),
+    ),
   });
-  await expect(page.getByText("This file mixes EUR, USD.")).toBeVisible();
-  await expect(page.getByLabel("Prices in this file are in")).toHaveValue("");
+  // Each label also holds its options, so find the picker by the caption alone.
+  const picker = (caption: string) =>
+    page.locator("label").filter({ has: page.getByText(caption, { exact: true }).and(page.locator("span")) }).locator("select");
+  await expect(picker("Hours played")).toHaveValue("Hours played");
+  await expect(picker("Currency")).toHaveValue("Price Currency");
+  await expect(page.getByText("Not imported: Last played, Notes")).toBeVisible();
+  // One price has no currency, and the usual one is not assumed for it.
+  await expect(page.getByLabel("Prices with no currency of their own are in")).toHaveValue("");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByText("1 row has no game title and will be left out.")).toBeVisible();
+  await page.getByRole("button", { name: "Import rows" }).click();
+  await page.getByRole("button", { name: "Close", exact: true }).first().click();
+  await expect(page.getByText("Half-Life 2").first()).toBeVisible();
+
+  const { identities, library } = await dumpStores(page);
+  const rows = library.map((row) => [
+    identities.find((identity) => identity.id === row.identityId)?.title,
+    row.price,
+    row.currencyCode ?? null,
+    row.playtimeForeverMin ?? null,
+  ]);
+  expect(rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+    ["Celeste", 20, null, 90],
+    ["Half-Life", 19.99, "EUR", 660],
+    ["Half-Life 2", 299, "TRY", null],
+  ]);
 });
 
 test("prices without a currency are flagged and can be set together", async ({ page }) => {

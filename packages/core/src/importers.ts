@@ -1,7 +1,13 @@
 ﻿import { parseCSV } from "./csv";
 import type { LibraryItem, Identity, Platform, Status } from "./types";
 import { nanoid } from "./uid";
-import { normalizePlatform, normalizeStatus } from "./normalize";
+import {
+  normalizeCurrencyCode,
+  normalizePlatform,
+  normalizeStatus,
+  parseAmount,
+  parseHours,
+} from "./normalize";
 
 export type IncomingRow = Record<string, string>;
 export type FieldMap = {
@@ -10,7 +16,9 @@ export type FieldMap = {
   status?: string;
   memberId?: string;
   accountId?: string;
-  priceTRY?: string;
+  price?: string;
+  currencyCode?: string;
+  playedHours?: string;
   acquiredAt?: string;
   ocScore?: string;
   ttbMedianMainH?: string;
@@ -21,23 +29,17 @@ export function readCSV(text: string) {
   return parseCSV(text);
 }
 
+/**
+ * Take the title from a cell that may also hold a link ("Hades: https://...") or
+ * notes after a "|". Colons and hyphens inside a title are part of it.
+ */
 export function extractTitle(s: string): string {
-  if (!s) return "";
-  const trimmed = s.trim();
-  const lower = trimmed.toLowerCase();
-  const httpIndex = lower.indexOf("http");
-  if (httpIndex > 0 && lower.includes("store.steampowered.com")) {
-    const beforeUrl = trimmed
-      .slice(0, httpIndex)
-      .replace(/[\s:|\u2013|\u2014-]+$/, "")
-      .trim();
-    if (beforeUrl) {
-      return beforeUrl;
-    }
-  }
-  const withoutUrl = trimmed.replace(/https?:\/\/\S+/g, "").trim();
-  const first = withoutUrl.split(/\s*[:|\u2013|\u2014|-]\s*/)[0]?.trim();
-  return first || withoutUrl;
+  const withoutEnd = (text: string) => text.replace(/[\s:|\u2013\u2014-]+$/, "").trim();
+  const text = (s ?? "").trim();
+  const urlAt = text.search(/https?:\/\//i);
+  const beforeUrl = urlAt > 0 ? withoutEnd(text.slice(0, urlAt)) : "";
+  const source = beforeUrl || text.replace(/https?:\/\/\S+/gi, "").trim();
+  return withoutEnd(source.split("|")[0]) || source;
 }
 
 export function detectAccountFromText(
@@ -63,33 +65,34 @@ function extractSteamAppIdFromRow(row: Record<string, unknown>): number | undefi
   return undefined;
 }
 
+const STEAM_STORE = "store.steampowered.com";
+
+/**
+ * Turn rows into games. `skipped` counts the rows that held none: those without a
+ * title and, in a plain list of Steam links, the lines without a link.
+ */
 export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
   const identities: Identity[] = [];
   const library: LibraryItem[] = [];
+  let skipped = 0;
   const idByKey = new Map<string, string>();
   const identityById = new Map<string, Identity>(); // keep reference to update existing
-  const requiresSteamStoreLink = rows.some((row) =>
-    Object.values(row).some(
-      (value) => typeof value === "string" && value.includes("store.steampowered.com"),
-    ),
-  );
+  // JSON files can hold numbers, so every cell is read as text.
+  const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
+  const isLinkList = rows.some((row) => cell(row, map.title).includes(STEAM_STORE));
 
   for (const r of rows) {
-    const hasSteamStoreLink = Object.values(r).some(
-      (value) => typeof value === "string" && value.includes("store.steampowered.com"),
-    );
-    if (requiresSteamStoreLink && !hasSteamStoreLink) {
+    const hasLink = Object.values(r).some((value) => String(value).includes(STEAM_STORE));
+    const raw = cell(r, map.title);
+    const title = isLinkList && !hasLink ? "" : extractTitle(raw);
+    if (!title) {
+      skipped++;
       continue;
     }
 
-    // Title
-    const raw = (map.title ? r[map.title] : "")?.trim() || "";
-    const title = extractTitle(raw);
-    if (!title) continue;
-
     // Platform
     const platform =
-      normalizePlatform(map.platform ? r[map.platform] : undefined) ?? "PC";
+      normalizePlatform(cell(r, map.platform)) ?? "PC";
 
     // Identity key (title+platform)
     const key = `${title.toLowerCase()}__${platform}`;
@@ -119,33 +122,23 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
 
     // Status / member
     const status: Status =
-      normalizeStatus(map.status ? r[map.status] : undefined) ?? "Backlog";
-    const memberId = (map.memberId ? r[map.memberId] : "")?.trim() || "everyone";
+      normalizeStatus(cell(r, map.status)) ?? "Backlog";
+    const memberId = cell(r, map.memberId) || "everyone";
 
     // Account
-    let accountIdText = (map.accountId ? r[map.accountId] : "")?.trim();
+    let accountIdText = cell(r, map.accountId);
     if (!accountIdText) {
       const acc = detectAccountFromText(raw);
       if (acc) accountIdText = acc.label;
     }
 
     // Numbers & misc
-    const priceTRY =
-      map.priceTRY && r[map.priceTRY] ? Number(r[map.priceTRY]) : undefined;
-    const acquiredAt = map.acquiredAt ? (r[map.acquiredAt] || undefined) : undefined;
-    const ocScore =
-      map.ocScore && r[map.ocScore] ? Number(r[map.ocScore]) : undefined;
-    const ttb =
-      map.ttbMedianMainH && r[map.ttbMedianMainH]
-        ? Number(r[map.ttbMedianMainH])
-        : undefined;
-    const services =
-      map.services && r[map.services]
-        ? (r[map.services]
-            .split(/[,;]/)
-            .map((s) => s.trim())
-            .filter(Boolean) as any[])
-        : undefined;
+    const price = parseAmount(cell(r, map.price));
+    const playedHours = parseHours(cell(r, map.playedHours));
+    const services = cell(r, map.services)
+      .split(/[,;]/)
+      .map((service) => service.trim())
+      .filter(Boolean);
 
     // Library item
     library.push({
@@ -154,14 +147,16 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
       accountId: accountIdText || undefined,
       memberId,
       status,
-      priceTRY,
-      acquiredAt,
-      services,
-      ocScore,
-      ttbMedianMainH: ttb,
+      price,
+      currencyCode: price != null ? normalizeCurrencyCode(cell(r, map.currencyCode)) ?? undefined : undefined,
+      acquiredAt: cell(r, map.acquiredAt) || undefined,
+      services: services.length ? services : undefined,
+      ocScore: parseAmount(cell(r, map.ocScore)),
+      ttbMedianMainH: parseHours(cell(r, map.ttbMedianMainH)),
+      playtimeForeverMin: playedHours != null ? Math.round(playedHours * 60) : undefined,
     });
   }
 
-  return { identities, library };
+  return { identities, library, skipped };
 }
 

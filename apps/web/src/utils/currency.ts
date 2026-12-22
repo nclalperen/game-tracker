@@ -1,3 +1,5 @@
+import { normalizeCurrencyCode } from "@tracker/core";
+
 const SYMBOLS: Record<string, string> = {
   USD: "$",
   EUR: "€",
@@ -19,13 +21,6 @@ export function formatCurrencySymbol(code?: string | null): string | null {
   if (!code) return null;
   const upper = code.toUpperCase();
   return SYMBOLS[upper] ?? upper;
-}
-
-/** Return the code in capitals if it looks like an ISO 4217 code, otherwise null. */
-export function normalizeCurrencyCode(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const code = value.trim().toUpperCase();
-  return /^[A-Z]{3}$/.test(code) ? code : null;
 }
 
 /** Format an amount for display. Without a currency it shows the bare number, never a guess. */

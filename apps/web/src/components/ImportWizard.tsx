@@ -29,6 +29,8 @@ import {
   type SteamRecentlyPlayed,
 } from "@/desktop/steamBridge";
 import {
+  normalizeCurrencyCode,
+  parseAmount,
   rowsToEntities,
   type FieldMap,
   type IncomingRow,
@@ -39,7 +41,6 @@ import {
 } from "@tracker/core";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
-import { normalizeCurrencyCode } from "@/utils/currency";
 import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
@@ -74,6 +75,8 @@ type ImportWizardProps = {
 type PreviewBundle = {
   identities: Identity[];
   library: LibraryItem[];
+  /** Rows of the file that held no game. */
+  skipped?: number;
 };
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -187,8 +190,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setRawRows(rows);
       const guessed = guessFieldMap(rows);
       setFieldMap(guessed);
-      const inFile = currenciesInFile(rows);
-      setPriceCurrency(inFile.length ? (inFile.length === 1 ? inFile[0] : null) : await getPriceCurrency());
+      // With a currency column, a price that lacks one is an exception: ask, don't assume.
+      setPriceCurrency(guessed.currencyCode ? null : await getPriceCurrency());
       setStep("map");
       setError(null);
     } catch (err: any) {
@@ -458,7 +461,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       const bundle = rowsToEntities(rawRows, fieldMap);
       if (priceCurrency) {
         for (const item of bundle.library) {
-          if (item.price != null || item.priceTRY != null) item.currencyCode = priceCurrency;
+          if (item.price != null) item.currencyCode ??= priceCurrency;
         }
       }
       if (!bundle.library.length) {
@@ -542,7 +545,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         </div>
       )}
 
-      <div className="mt-4">
+      <div className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2">
         {step === "source" && (
           <SourceStep
             fileName={fileName}
@@ -563,7 +566,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             columns={columns}
             fieldMap={fieldMap}
             onChange={setFieldMap}
-            fileCurrencies={currenciesInFile(rawRows)}
+            hasPricesWithoutCurrency={rawRows.some((row) => isPriceWithoutCurrency(row, fieldMap))}
             priceCurrency={priceCurrency}
             onPriceCurrencyChange={setPriceCurrency}
             onBack={() => setStep("source")}
@@ -727,7 +730,7 @@ function MapStep({
   columns,
   fieldMap,
   onChange,
-  fileCurrencies,
+  hasPricesWithoutCurrency,
   priceCurrency,
   onPriceCurrencyChange,
   onBack,
@@ -736,7 +739,7 @@ function MapStep({
   columns: string[];
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
-  fileCurrencies: string[];
+  hasPricesWithoutCurrency: boolean;
   priceCurrency: string | null;
   onPriceCurrencyChange: (code: string | null) => void;
   onBack: () => void;
@@ -748,12 +751,17 @@ function MapStep({
     { key: "status", label: "Status" },
     { key: "memberId", label: "Member" },
     { key: "accountId", label: "Account / Store" },
-    { key: "priceTRY", label: "Price" },
+    { key: "price", label: "Price" },
+    { key: "currencyCode", label: "Currency" },
     { key: "acquiredAt", label: "Acquired at" },
+    { key: "playedHours", label: "Hours played" },
     { key: "ocScore", label: "OpenCritic score" },
     { key: "ttbMedianMainH", label: "HowLongToBeat main (hrs)" },
     { key: "services", label: "Tags / Services" },
   ];
+
+  const used = new Set(Object.values(fieldMap));
+  const ignored = columns.filter((column) => !used.has(column));
 
   const handleSelect = (key: keyof FieldMap, value: string) => {
     onChange({
@@ -790,18 +798,22 @@ function MapStep({
         ))}
       </div>
 
-      {fieldMap.priceTRY ? (
+      {ignored.length ? (
+        <p className="text-sm text-zinc-600">
+          <strong>Not imported:</strong> {ignored.join(", ")}
+        </p>
+      ) : null}
+
+      {hasPricesWithoutCurrency ? (
         <div className="space-y-1 border-t border-zinc-200 pt-4">
           <CurrencySelect
-            label="Prices in this file are in"
+            label={fieldMap.currencyCode ? "Prices with no currency of their own are in" : "Prices in this file are in"}
             value={priceCurrency}
             placeholder="Not sure"
             onChange={onPriceCurrencyChange}
           />
           <p className="text-sm text-zinc-600">
-            {fileCurrencies.length > 1 && !priceCurrency
-              ? `This file mixes ${fileCurrencies.join(", ")}. The prices will be imported without a currency.`
-              : "Amounts are kept as they are. If you are not sure, you can set the currency later in Settings."}
+            Amounts are kept as they are. If you are not sure, you can set the currency later in Settings.
           </p>
         </div>
       ) : null}
@@ -840,6 +852,9 @@ function ReviewStep({
     <div className="space-y-4">
       <p className="text-sm text-zinc-600">
         {preview.identities.length} identities and {preview.library.length} library rows detected.
+        {preview.skipped
+          ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
+          : ""}
       </p>
 
       <div className="max-h-64 overflow-auto rounded-md border border-zinc-200">
@@ -1164,16 +1179,9 @@ function statusLabel(status: EnrichStatus) {
   }
 }
 
-/** The different currency codes found in a file's currency column, if it has one. */
-function currenciesInFile(rows: IncomingRow[]): string[] {
-  const codes = new Set<string>();
-  for (const row of rows) {
-    for (const [column, value] of Object.entries(row)) {
-      const code = /currency/i.test(column) ? normalizeCurrencyCode(value) : null;
-      if (code) codes.add(code);
-    }
-  }
-  return [...codes].sort();
+function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
+  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  return !map.currencyCode || !normalizeCurrencyCode(row[map.currencyCode]);
 }
 
 function guessFieldMap(rows: IncomingRow[]): FieldMap {
@@ -1192,7 +1200,10 @@ function guessFieldMap(rows: IncomingRow[]): FieldMap {
     status: find(/status/, /state/),
     memberId: find(/member/, /player/, /profile/),
     accountId: find(/account/, /store/, /service/),
-    priceTRY: find(/price/, /cost/),
+    price: find(/^(?!.*currency).*(price|cost)/),
+    currencyCode: find(/currency/),
+    // Leaves out "last played", and columns in minutes, which would be read as hours.
+    playedHours: find(/^(?!.*(last|min|week)).*(hours.*play|play.*hours|play ?time|^hours?$)/),
     acquiredAt: find(/acquired/, /added/, /date/),
     ocScore: find(/opencritic/, /critic/, /score/),
     ttbMedianMainH: find(/ttb/, /howlong/, /main/),
