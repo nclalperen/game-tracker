@@ -211,10 +211,12 @@ function loadRecent(steamid: string, appid: number, online: boolean): Promise<St
 
 function toSteamPriceSummary(row: SteamPriceRow | undefined): SteamPriceSummary | null {
   if (!row) return null;
-  const amount = Number(row.final);
-  if (!Number.isFinite(amount)) {
+  const final = Number(row.final);
+  if (!Number.isFinite(final)) {
     return null;
   }
+  // Steam counts in cents, always whole. The look-up after an import saves "4.99" instead of 499.
+  const amount = Number.isInteger(final) ? final / 100 : final;
   const currency = (row.currency ?? "").toUpperCase();
   return {
     amount,
