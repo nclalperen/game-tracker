@@ -155,6 +155,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
 
   /** The file that is being read. Only the last one that was asked for is shown. */
   const pendingRead = useRef<object | null>(null);
+  /** The file that was loaded last, to tell when the same one is chosen again. */
+  const lastFile = useRef({ name: "", text: "" });
   /** Whether a file was loaded since the last click on "Import from Steam". */
   const fileChosenLast = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -357,7 +359,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setFileName(file.name);
       setCsvText(isJson ? null : text);
       setOtherFieldMap(null);
-      setPicks(NO_PICKS);
+      if (file.name !== lastFile.current.name || text !== lastFile.current.text) setPicks(NO_PICKS);
+      lastFile.current = { name: file.name, text };
       showRows({ rows, isList: list });
     } catch (err: any) {
       if (pendingRead.current !== read) return;

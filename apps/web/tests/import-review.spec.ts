@@ -1091,6 +1091,70 @@ test("picks stay until there is another file, and the menu keeps the focus", asy
   ]);
 });
 
+test("a pick for a currency counts for the free games with that word too", async ({ page }) => {
+  test.slow(); // Four imports, one after the other.
+  const file = (usd: string, xyz: string) =>
+    `Title,Price,Currency\nPaid,5,${usd}\nFree,free,${usd}\nZero,0,${usd}\nGift,gift,${xyz}\nPaid 2,7,${xyz}\nOwn,free,${usd}\nJoined,free,${usd}\nJoined,9,${usd}\nOther,free,TRY`;
+  const run = async (content: string, useFile: boolean, act: () => Promise<void>) => {
+    await page.goto("/");
+    await page.evaluate(async () => {
+      const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+      await db.library.clear();
+      await db.identities.clear();
+      await db.settings.clear();
+    });
+    await putGames(page, OWN_GAMES);
+    await chooseFile(page, content);
+    await next(page);
+    if (useFile) await fileValues(page).check();
+    await act();
+    const shown = await readTable(page);
+    await finish(page);
+    return { shown, saved: await readAll(page) };
+  };
+  for (const useFile of [false, true]) {
+    const picked = await run(file("USD", "XYZ"), useFile, async () => {
+      expect(await wordLines(page)).toEqual([
+        'Currency "XYZ": 2 prices, kept without a currency. [Not sure]',
+        'Currency "USD": 6 prices. [US Dollar (USD)]',
+      ]);
+      await menu(page, 'Currency "USD"').selectOption("EUR");
+      await menu(page, 'Currency "XYZ"').selectOption("TRY");
+    });
+    expect(picked).toEqual(await run(file("EUR", "TRY"), useFile, async () => {}));
+    expect(picked.shown.find(([title]) => title === "Free")![4]).toBe("€0");
+    expect(picked.shown.find(([title]) => title === "Gift")![4]).toBe("₺0");
+  }
+});
+
+for (const [name, content, changed] of [
+  ["games.csv", "Title,Status,Price\nHades,On hold,5 kr", "Title,Status,Price\nHades,On hold,6 kr"],
+  ["games.json", '[{"Title":"Hades","Status":"On hold","Price":"5 kr"}]', '[{"Title":"Hades","Status":"On hold","Price":"6 kr"}]'],
+]) {
+  test(`the same ${name} chosen again keeps the picks, another one starts afresh`, async ({ page }) => {
+    const pick = async () => {
+      await menu(page, 'Status "On hold"').selectOption("Abandoned");
+      await menu(page, 'Currency "kr"').selectOption("SEK");
+    };
+    const chooseAgain = async (text: string, as = name) => {
+      await back(page);
+      await back(page);
+      await giveFile(page, text, as);
+      await next(page);
+      await expect(listed(page, "Words in the file")).toHaveCount(2);
+      return page.getByRole("list", { name: "Words in the file" }).getByRole("combobox").evaluateAll((menus) => menus.map((menu) => (menu as HTMLSelectElement).value));
+    };
+    await chooseFile(page, content, name);
+    await next(page);
+    await pick();
+    expect(await chooseAgain(content)).toEqual(["Abandoned", "SEK"]);
+    expect((await readTable(page))[0][2]).toBe("Abandoned");
+    expect(await chooseAgain(changed)).toEqual(["not sure", "not sure"]);
+    await pick();
+    expect(await chooseAgain(changed, `other ${name}`)).toEqual(["not sure", "not sure"]);
+  });
+}
+
 test("a library that changes after a pick stops the import once, and the pick stays", async ({ page }) => {
   await page.goto("/");
   await putGames(page, [{ id: "a", title: "Tunic" }]);

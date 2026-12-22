@@ -97,7 +97,7 @@ export type NotUnderstood = {
 export const NOT_SURE = "not sure";
 export const NO_CURRENCY = "no currency";
 
-/** A status or currency word of the file, and the rows that have it. Every price counts at one word only. */
+/** A status or currency word of the file, and the rows that have it, free games too. Every price counts at one word only. */
 export type FileWord = {
   /** The same for each spelling that is one word, in every file. */
   key: string;
@@ -194,12 +194,14 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     }
   };
   const words = new Map<string, FileWord & { inColumn: Map<string, string> }>();
+  /** Currency words that only free games have. Those need no currency, so there is nothing to ask. */
+  const onlyFree = new Set<FileWord>();
   const addWord = (
     rowId: string,
     field: FileWord["field"],
     text: string,
     reads: string | null | undefined,
-    { example, inColumn }: { example?: string; inColumn?: string | null } = {},
+    { example, inColumn, isFree }: { example?: string; inColumn?: string | null; isFree?: boolean } = {},
   ) => {
     if (!text) return;
     const key = `${field} ${field === "status" ? statusWordKey(text) : currencyWordKey(text, reads)}`;
@@ -207,7 +209,9 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     if (!word) {
       word = { key, field, word: text, reads: reads ?? NOT_SURE, rowIds: [], inColumn: new Map() };
       words.set(key, word);
+      if (isFree) onlyFree.add(word);
     }
+    if (!isFree) onlyFree.delete(word);
     word.rowIds.push(rowId);
     if (example) word.example ??= example;
     if (inColumn) word.inColumn.set(rowId, inColumn);
@@ -281,6 +285,8 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
       const columnSettles = inColumn ? !paid.sign || isSignOf(paid.sign, inColumn) : named || !paid.sign;
       if (paid.currency || !columnSettles) addWord(id, "currencyCode", paid.written ?? "", paid.currency, { example, inColumn });
       else addWord(id, "currencyCode", named, inColumn);
+    } else if (paid) {
+      addWord(id, "currencyCode", shown(r, map.currencyCode), currencyCode, { isFree: true });
     }
     const playedHours = parseHours(cell(r, map.playedHours));
     if (playedHours == null) addNotUnderstood(id, "playedHours", shown(r, map.playedHours));
@@ -315,7 +321,9 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     untitled,
     withoutLink,
     notUnderstood: [...notUnderstood.values()],
-    words: [...words.values()].sort((a, b) => isKnown(a) - isKnown(b) || b.rowIds.length - a.rowIds.length) as FileWord[],
+    words: [...words.values()]
+      .filter((word) => !onlyFree.has(word))
+      .sort((a, b) => isKnown(a) - isKnown(b) || b.rowIds.length - a.rowIds.length) as FileWord[],
   };
 }
 

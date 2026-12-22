@@ -621,6 +621,16 @@ describe("the status and currency words of a file", () => {
     expect(rowsToEntities([{ t: "", s: "Someday" }], map).words).toEqual([]);
   });
 
+  it("counts free games at a word that also stands at a price, so that a pick leaves one currency", () => {
+    const rows = [{ p: "free", c: "usd" }, { p: "5", c: "USD" }, { p: "0", c: "USD" }, { p: "gift", c: "XYZ" }, { p: "7", c: "XYZ" }, { p: "free", c: "kr" }, { p: "5 kr", c: "TRY" }, { p: "free", c: "EUR" }];
+    expect(words(...rows)).toEqual(["XYZ 2 not sure", "kr 2 not sure (5 kr)", "usd 3 USD"]);
+    const { library, words: found } = read(rows);
+    const currencies = (...meanings: string[]) =>
+      applyPicks({ library, statusUnknown: new Set() }, found, new Map(found.map(({ key }, at) => [key, meanings[at]])), null).library.map(({ currencyCode }) => currencyCode ?? "-");
+    expect(currencies("TRY", "SEK", "GBP")).toEqual(["GBP", "GBP", "GBP", "TRY", "TRY", "SEK", "SEK", "EUR"]);
+    expect(currencies(NOT_SURE, NOT_SURE, NO_CURRENCY)).toEqual(["-", "-", "-", "-", "-", "-", "TRY", "EUR"]);
+  });
+
   it("finds none in the example file", () => {
     const { rows, headers } = parseCSVTable(readFileSync(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8"));
     expect(rowsToEntities(rows, { title: headers[0] }, true).words).toEqual([]);
