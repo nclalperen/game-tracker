@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link } from "react-router-dom";
 import clsx from "clsx";
 import {
   db,
@@ -175,8 +176,11 @@ export default function WishlistPage(): JSX.Element {
       <header className="space-y-2">
         <h1 className="text-xl font-semibold text-zinc-900">Wishlist</h1>
         <p className="text-sm text-zinc-600">
-          Steam imports and manual picks live together here. Prices refresh whenever you sync your wishlist or
-          fetch Steam prices.
+          Steam imports and manual picks live together here. To refresh every price, press Update Steam prices in{" "}
+          <Link className="underline" to="/settings#sources">
+            Settings
+          </Link>
+          .
         </p>
         <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
           <span className="rounded-full border border-zinc-200 bg-white px-2 py-0.5 font-semibold text-zinc-600">

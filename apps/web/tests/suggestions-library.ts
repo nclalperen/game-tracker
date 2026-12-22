@@ -22,6 +22,15 @@ export type Game = {
 
 export type Rows = Record<string, object[]>;
 
+/** A plan as the app stores it, with the first `done` sittings ticked. */
+export const savedPlan = (id: string, minutes: number[], done = 0) => ({
+  identityId: `id-${id}`,
+  createdAtISO: "2026-01-05T20:00:00.000Z",
+  updatedAtISO: "2026-01-05T20:00:00.000Z",
+  doneCount: done,
+  steps: minutes.map((value, n) => ({ minutes: value, done: n < done, dateSuggestion: "2026-01-05T20:00:00.000Z" })),
+});
+
 /** Puts rows into the app's own database. */
 export async function putRows(page: Page, rows: Rows) {
   await page.evaluate(async (rows) => {

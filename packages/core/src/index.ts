@@ -17,3 +17,4 @@ export * from "./ally/schema";
 export * from "./ally/repair";
 export * from "./ally/features";
 export * from "./deals/score";
+export * from "./matchLibrary";

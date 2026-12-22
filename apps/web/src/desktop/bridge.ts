@@ -21,7 +21,7 @@ export async function fetchHLTB(title: string): Promise<HLTBResult> {
   };
 }
 
-export async function fetchSteamPrice(appid: number, region?: string): Promise<SteamPriceResult> {
+export async function fetchSteamPrice(appid: number, region: string): Promise<SteamPriceResult> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch Steam price.");
   const res = await invoke<{ price?: number | null; currency?: string | null }>("get_steam_price_try", {
     appid,
@@ -37,6 +37,12 @@ export async function fetchOpenCriticScore(title: string): Promise<number | null
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch OpenCritic scores.");
   const res = await call<number | null>("get_opencritic_score", { title });
   return res ?? null;
+}
+
+/** Shows the Windows save window. Returns the file's name once it is written and checked, or null if the user closes it. */
+export async function saveBackupWithDialog(suggestedName: string, contents: string): Promise<string | null> {
+  if (!isTauri) throw new Error("Desktop-only: the browser has its own save dialog.");
+  return await call<string | null>("save_backup_cmd", { suggestedName, contents });
 }
 
 export type DiagnosticsPayload = {

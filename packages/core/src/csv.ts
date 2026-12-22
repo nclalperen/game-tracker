@@ -9,11 +9,21 @@ return [headers.join(','), ...rows.map(r => headers.map(h => esc(r[h])).join(','
 }
 
 
-export type CsvTable = { headers: string[]; rows: Record<string, string>[] };
+export type CsvTable = {
+  headers: string[];
+  rows: Record<string, string>[];
+  /** The file is a plain list, one "title: link" per line, and has no columns. */
+  isList: boolean;
+};
 
-/** Read a file separated by commas or semicolons. Cells are trimmed and empty rows left out. */
-export function parseCSVTable(text: string): CsvTable {
+/**
+ * Read a plain list, or a file separated by commas or semicolons. Cells are trimmed
+ * and empty rows left out. `as` settles which of the two it is; without it the text does.
+ */
+export function parseCSVTable(text: string, as?: "list" | "table"): CsvTable {
   const source = text.replace(/^\uFEFF/, "");
+  const list = as === "table" ? null : readList(source, as === "list");
+  if (list) return { headers: [LIST_COLUMN], rows: list.map((line) => ({ [LIST_COLUMN]: line })), isList: true };
   const quote = usesSingleQuotes(source) ? "'" : '"';
   const semicolons = splitCells(source, ";", quote);
   const commas = splitCells(source, ",", quote);
@@ -27,7 +37,44 @@ export function parseCSVTable(text: string): CsvTable {
       for (let i = 0; i < width; i++) row[headers[i] ?? `column_${i + 1}`] = cells[i] ?? "";
       return row;
     });
-  return { headers, rows };
+  return { headers, rows, isList: false };
+}
+
+const LIST_COLUMN = "Title";
+const LINK = /https?:\/\//i;
+
+/**
+ * The lines of a plain list, or null for a table. A link in the first line shows that
+ * the file has no headings. A list may also open with lines of its own, such as "My games",
+ * so otherwise it counts whether at least half of the lines are a title and its link.
+ * If `isList` is true, that is known already.
+ */
+function readList(source: string, isList: boolean): string[] | null {
+  const lines = source.split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
+  const [first = "", second = ""] = lines;
+  if (!LINK.test(first)) {
+    const isSingleCell = !/[,;\t"]/.test(first);
+    const startsTheList = isSingleCell && /^"?[^\s"].*[^\s,;"]\s*https?:\/\//i.test(second);
+    if (!isList && !startsTheList && lines.filter(isTitleWithLink).length * 2 < lines.length) return null;
+    if (/^(games?|(game )?(titles?|names?))$/i.test(first)) lines.shift();
+  }
+  return lines.map(readListLine);
+}
+
+/**
+ * True for "Yes, Your Grace: https://...". A comma that sets the link apart, or one without
+ * a space behind it, may separate the cells of a table. The one in "40,000" does not.
+ */
+function isTitleWithLink(line: string): boolean {
+  const [, title] = /^(.*[^\s,;"])\s*https?:\/\/[^\s,;"]+"?$/i.exec(line) ?? [];
+  return title != null && !/\t|[,;]\S/.test(title.replace(/(\d),(?=\d{3}(?!\d))/g, "$1"));
+}
+
+/** Commas belong to the title, except one that only sets the link apart. */
+function readListLine(line: string): string {
+  return line
+    .replace(/^"((?:[^"]|"")*)"/, (_match, text: string) => text.replace(/""/g, '"'))
+    .replace(/\s*[,;]\s*(?=https?:\/\/)/i, " ");
 }
 
 export function parseCSV(csv: string): Record<string, string>[] {

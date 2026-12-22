@@ -369,9 +369,14 @@ export async function getAppDetails(appId: number): Promise<SteamAppDetails> {
   return mapAppDetails(raw);
 }
 
-export async function getPrice(appId: number): Promise<SteamPrice | null> {
+/** The price in one region, up to 3 days old. With `fresh` Steam is asked again, except about a game known to be free. */
+export async function getPrice(
+  appId: number,
+  region: string,
+  { fresh = false }: { fresh?: boolean } = {},
+): Promise<SteamPrice | null> {
   ensureTauri("fetch Steam price");
-  const raw = await call<any | null>("steam_get_price", { appid: appId });
+  const raw = await call<any | null>("steam_get_price", { appid: appId, region, fresh });
   if (!raw) return null;
   return mapPrice(raw);
 }

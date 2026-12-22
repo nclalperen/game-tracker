@@ -4,6 +4,7 @@ import { getSetting, setSetting } from "@/db";
 import { isTauri } from "@/desktop/bridge";
 import { ensureSteamId, getOwnedGames, getSteamProfile } from "@/desktop/steamBridge";
 import { useKeyStatuses } from "@/state/apiKeys";
+import { setSteamRegion } from "@/state/steamRegion";
 import { describeSteamError } from "@/utils/steamErrors";
 import KeyPrompt from "@/components/KeyPrompt";
 import { SettingsCard, StatusLine, useTask } from "./ui";
@@ -34,7 +35,15 @@ const LANGUAGES = [
 ];
 
 /** A store preference, kept in the database and in the localStorage copy older code reads. */
-function useStorePreference(settingKey: string, storageKey: string, fallback: string) {
+function useStorePreference(
+  settingKey: string,
+  storageKey: string,
+  fallback: string,
+  save = async (next: string) => {
+    localStorage.setItem(storageKey, next);
+    await setSetting(settingKey, next);
+  },
+) {
   const [value, setValue] = useState(() => (localStorage.getItem(storageKey) || fallback).toLowerCase());
   useEffect(() => {
     void getSetting<string>(settingKey).then((stored) => {
@@ -43,8 +52,7 @@ function useStorePreference(settingKey: string, storageKey: string, fallback: st
   }, [settingKey]);
   const update = (next: string) => {
     setValue(next);
-    localStorage.setItem(storageKey, next);
-    void setSetting(settingKey, next);
+    void save(next);
   };
   return [value, update] as const;
 }
@@ -163,7 +171,7 @@ export default function SteamSection() {
   // Decided once, so the prompt stays to show its result after the key is saved.
   const [needsKey, setNeedsKey] = useState<boolean | null>(null);
   if (statuses && needsKey === null) setNeedsKey(!statuses.steam.set);
-  const [region, setRegion] = useStorePreference("steam.region", "steam_cc", "us");
+  const [region, setRegion] = useStorePreference("steam.region", "steam_cc", "us", setSteamRegion);
   const [language, setLanguage] = useStorePreference("steam.lang", "steam_lang", "en");
 
   return (

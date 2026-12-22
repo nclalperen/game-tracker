@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { openSuggestions, type Game } from "./suggestions-library";
+import { openSuggestions, savedPlan, type Game } from "./suggestions-library";
 
 const LIBRARY: Game[] = [
   { id: "current", title: "Current Game", status: "Playing", critic: 85, hoursToBeat: 13, playedMinutes: 570, daysAgo: 3 },
@@ -185,7 +185,7 @@ test("a started plan can be found again after a new time, a reload and Not now",
 
   await page.getByRole("button", { name: "Not now, show another" }).click();
   await expect(lead(page, "Current Game")).toBeVisible();
-  await plans(page).getByRole("button", { name: /Long Backlog/ }).click();
+  await plans(page).getByRole("button", { name: /^Long Backlog/ }).click();
   await expect(lead(page, "Long Backlog")).toBeVisible();
 });
 
@@ -198,21 +198,13 @@ test("the game someone picked stays when the time changes", async ({ page }) => 
   }
 });
 
-const savedPlan = (id: string, minutes: number[], done = 0) => ({
-  identityId: `id-${id}`,
-  createdAtISO: "2026-01-05T20:00:00.000Z",
-  updatedAtISO: "2026-01-05T20:00:00.000Z",
-  doneCount: done,
-  steps: minutes.map((value, n) => ({ minutes: value, done: n < done, dateSuggestion: "2026-01-05T20:00:00.000Z" })),
-});
-
 test("a plan is reachable for a game that isn't suggested, but not once it is complete", async ({ page }) => {
-  await openSuggestions(page, LIBRARY, {
-    plans: [savedPlan("dropped", [60, 60], 1), savedPlan("short", [60, 60], 2)],
+  await openSuggestions(page, [...LIBRARY, { id: "wanted", title: "Wanted Game", status: "Wishlist", hoursToBeat: 5 }], {
+    plans: [savedPlan("wanted", [60, 60], 1), savedPlan("short", [60, 60], 2)],
   });
-  await expect(plans(page).getByRole("button")).toHaveCount(1);
-  await plans(page).getByRole("button", { name: /Abandoned Epic/ }).click();
-  await expect(lead(page, "Abandoned Epic")).toBeVisible();
+  await expect(plans(page).getByRole("listitem")).toHaveCount(1);
+  await plans(page).getByRole("button", { name: /^Wanted Game/ }).click();
+  await expect(lead(page, "Wanted Game")).toBeVisible();
   await expect(plan(page)).toContainText("Your plan: 1 of 2 sittings done");
 });
 

@@ -2,6 +2,7 @@
 import type { LibraryItem, Identity, Platform, Status } from "./types";
 import { nanoid } from "./uid";
 import {
+  currencyInPrice,
   normalizeCurrencyCode,
   normalizePlatform,
   normalizeStatus,
@@ -54,76 +55,139 @@ export function detectAccountFromText(
   return undefined;
 }
 
-/** Pull appid from any string field containing a Steam store link */
-function extractSteamAppIdFromRow(row: Record<string, unknown>): number | undefined {
+/** The first Steam store link in any column of a row: its app id, and the column that holds it. */
+export function findSteamLink(row: Record<string, unknown>): { appid: number; column: string } | undefined {
   const re = /store\.steampowered\.com\/app\/(\d+)/i;
-  for (const v of Object.values(row)) {
+  for (const [column, v] of Object.entries(row)) {
     if (typeof v === "string") {
       const m = v.match(re);
-      if (m) return Number(m[1]);
+      if (m) return { appid: Number(m[1]), column };
     }
   }
   return undefined;
 }
 
-const STEAM_STORE = "store.steampowered.com";
+/** The currency of a row's price. One written next to the amount counts before the currency column. */
+export function readPriceCurrency(row: IncomingRow, map: FieldMap): string | null {
+  return (
+    currencyInPrice(map.price && row[map.price]) ??
+    normalizeCurrencyCode(map.currencyCode && row[map.currencyCode])
+  );
+}
+
+/** A value of the file that means nothing to the app, in the first spelling, and the number of rows that have it. */
+export type NotUnderstood = {
+  field: "status" | "platform" | "price" | "currencyCode" | "playedHours";
+  value: string;
+  count: number;
+  /** For a currency written next to an amount: the first such price in full, as in "5 Euro". */
+  example?: string;
+  /** For a currency written next to an amount: what the currency column says, which counts instead. */
+  takenAs?: string;
+  /** The library rows that have it. */
+  rowIds: string[];
+};
+
+/** What stands next to the amount in a price: "Euro" in "5 Euro", "$" in "$5". Empty for a bare number. */
+function markInPrice(price: string): string {
+  const mark = price.replace(/[\d.,\s'\u2019]+/g, " ").trim();
+  return /[\p{L}\p{Sc}]/u.test(mark) ? mark : "";
+}
+
+const agreeingMarks = new Map<string, boolean>();
+
+/** Whether a mark next to an amount can stand for the currency: "$" for USD and CAD, "Euro" for EUR. */
+function agrees(mark: string, code: string): boolean {
+  const key = `${mark} ${code}`;
+  let known = agreeingMarks.get(key);
+  if (known === undefined) {
+    const sign = new Intl.NumberFormat("en", { style: "currency", currency: code, currencyDisplay: "narrowSymbol" })
+      .formatToParts(0)
+      .find(({ type }) => type === "currency")?.value;
+    known = mark.toLowerCase() === sign?.toLowerCase() || mark.toUpperCase().startsWith(code);
+    agreeingMarks.set(key, known);
+  }
+  return known;
+}
+
+/** A cell as it is shown to the user. JSON files can hold objects. */
+function showCell(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return typeof value === "object" && text.includes("[object ") ? JSON.stringify(value) : text;
+}
 
 /**
- * Turn rows into games. `skipped` counts the rows that held none: those without a
- * title and, in a plain list of Steam links, the lines without a link.
+ * Turn rows into games. `skipped` counts the rows without a title, and `untitled` holds
+ * their cells that are not empty. In a plain list, `withoutLink` holds the ids of the
+ * library rows whose line had no link, as those may be headings. `notUnderstood` lists
+ * the values that were passed over; those that differ only in capitals are one.
  */
-export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
+export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = false) {
   const identities: Identity[] = [];
   const library: LibraryItem[] = [];
-  let skipped = 0;
-  const idByKey = new Map<string, string>();
-  const identityById = new Map<string, Identity>(); // keep reference to update existing
+  const withoutLink: string[] = [];
+  const untitled: IncomingRow[] = [];
+  const notUnderstood = new Map<string, NotUnderstood>();
+  const addNotUnderstood = (
+    rowId: string,
+    field: NotUnderstood["field"],
+    value: string,
+    { example, takenAs }: Pick<NotUnderstood, "example" | "takenAs"> = {},
+  ) => {
+    if (!value) return;
+    const key = `${field} ${value.toLowerCase()} ${takenAs ?? ""}`;
+    const known = notUnderstood.get(key);
+    if (known) {
+      known.count++;
+      known.rowIds.push(rowId);
+      known.example ??= example;
+    } else {
+      notUnderstood.set(key, {
+        field,
+        value,
+        count: 1,
+        rowIds: [rowId],
+        ...(example ? { example } : {}),
+        ...(takenAs ? { takenAs } : {}),
+      });
+    }
+  };
+  const identitiesByKey = new Map<string, Identity>();
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
-  const isLinkList = rows.some((row) => cell(row, map.title).includes(STEAM_STORE));
+  const shown = (row: IncomingRow, column?: string) => (column ? showCell(row[column]) : "");
 
   for (const r of rows) {
-    const hasLink = Object.values(r).some((value) => String(value).includes(STEAM_STORE));
     const raw = cell(r, map.title);
-    const title = isLinkList && !hasLink ? "" : extractTitle(raw);
+    // Only the app's own export has this column. Its titles are complete, "|" included.
+    const title = map.title === "title" && r.identityId ? raw : extractTitle(raw);
     if (!title) {
-      skipped++;
+      untitled.push(Object.fromEntries(Object.keys(r).map((column) => [column, shown(r, column)]).filter(([, text]) => text)));
       continue;
     }
 
+    const id = nanoid();
+
     // Platform
-    const platform =
-      normalizePlatform(cell(r, map.platform)) ?? "PC";
+    const knownPlatform = normalizePlatform(cell(r, map.platform));
+    if (!knownPlatform) addNotUnderstood(id, "platform", shown(r, map.platform));
+    const platform = knownPlatform ?? "PC";
 
-    // Identity key (title+platform)
-    const key = `${title.toLowerCase()}__${platform}`;
-    let identityId = idByKey.get(key);
-
-    // Try to extract Steam appid from this row
-    const appid = extractSteamAppIdFromRow(r);
-
-    if (!identityId) {
-      identityId = `id-${nanoid()}`;
-      const identity: Identity = {
-        id: identityId,
-        title,
-        platform,
-        ...(typeof appid === "number" ? { appid } : {}),
-      };
+    // Rows of one title and platform are a game, but not if only one has a Steam number
+    // or the numbers differ. `mergeGames` decides which of those belong together.
+    const appid = findSteamLink(r)?.appid;
+    const key = `${title.toLowerCase()}__${platform}__${appid ?? ""}`;
+    let identity = identitiesByKey.get(key);
+    if (!identity) {
+      identity = { id: `id-${nanoid()}`, title, platform, ...(appid != null ? { appid } : {}) };
       identities.push(identity);
-      identityById.set(identityId, identity);
-      idByKey.set(key, identityId);
-    } else {
-      // If the identity already exists and we found an appid, fill it if missing
-      const existing = identityById.get(identityId);
-      if (existing && typeof appid === "number" && existing.appid == null) {
-        existing.appid = appid;
-      }
+      identitiesByKey.set(key, identity);
     }
 
     // Status / member
-    const status: Status =
-      normalizeStatus(cell(r, map.status)) ?? "Backlog";
+    const knownStatus = normalizeStatus(cell(r, map.status));
+    if (!knownStatus) addNotUnderstood(id, "status", shown(r, map.status));
+    const status: Status = knownStatus ?? "Backlog";
     const memberId = cell(r, map.memberId) || "everyone";
 
     // Account
@@ -135,21 +199,35 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
 
     // Numbers & misc
     const price = parseAmount(cell(r, map.price));
+    if (price == null) addNotUnderstood(id, "price", shown(r, map.price));
+    const currencyCode = price != null ? readPriceCurrency(r, map) ?? undefined : undefined;
+    if (price != null) {
+      const example = cell(r, map.price);
+      const mark = markInPrice(example);
+      const named = shown(r, map.currencyCode);
+      if (!currencyCode) addNotUnderstood(id, "currencyCode", named || mark, named ? {} : { example });
+      // The currency column counts, but the price itself may say something else.
+      else if (!currencyInPrice(example) && mark && !agrees(mark, currencyCode)) {
+        addNotUnderstood(id, "currencyCode", mark, { example, takenAs: currencyCode });
+      }
+    }
     const playedHours = parseHours(cell(r, map.playedHours));
+    if (playedHours == null) addNotUnderstood(id, "playedHours", shown(r, map.playedHours));
     const services = cell(r, map.services)
       .split(/[,;]/)
       .map((service) => service.trim())
       .filter(Boolean);
 
     // Library item
+    if (isList && !/https?:\/\//i.test(raw)) withoutLink.push(id);
     library.push({
-      id: nanoid(),
-      identityId,
+      id,
+      identityId: identity.id,
       accountId: accountIdText || undefined,
       memberId,
       status,
       price,
-      currencyCode: price != null ? normalizeCurrencyCode(cell(r, map.currencyCode)) ?? undefined : undefined,
+      currencyCode,
       acquiredAt: cell(r, map.acquiredAt) || undefined,
       services: services.length ? services : undefined,
       ocScore: parseAmount(cell(r, map.ocScore)),
@@ -158,6 +236,6 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
     });
   }
 
-  return { identities, library, skipped };
+  return { identities, library, skipped: untitled.length, untitled, withoutLink, notUnderstood: [...notUnderstood.values()] };
 }
 

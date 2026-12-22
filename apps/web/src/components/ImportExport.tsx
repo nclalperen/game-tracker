@@ -82,15 +82,39 @@ export default function ImportExport() {
   );
 }
 
-/** Library rows with their titles. Every row gets every column, as `toCSV` reads the headers from the first. */
+/**
+ * Library rows with their titles, in a form that the import wizard reads back. Every
+ * row gets every column, as `toCSV` reads the headers from the first. The named ones
+ * are always there, so the wizard never takes another column for a missing one.
+ */
 async function libraryRows(): Promise<Record<string, unknown>[]> {
   const [library, identities] = await Promise.all([db.library.toArray(), db.identities.toArray()]);
   const byId = new Map(identities.map((identity) => [identity.id, identity]));
-  const rows: Record<string, unknown>[] = library.map(({ priceTRY: _oldName, ...item }) => ({
-    title: byId.get(item.identityId)?.title,
-    platform: byId.get(item.identityId)?.platform,
-    ...item,
-  }));
+  const rows: Record<string, unknown>[] = library.map(({ priceTRY: _oldName, playtimeForeverMin, ...item }) => {
+    const identity = byId.get(item.identityId);
+    return {
+      title: identity?.title,
+      platform: identity?.platform,
+      memberId: item.memberId,
+      accountId: item.accountId,
+      price: item.price,
+      currencyCode: item.currencyCode,
+      acquiredAt: item.acquiredAt,
+      // Tells games of one title apart. The wizard finds the address in any column, so the
+      // name must not have "store", "game" or "service" in it, which it takes for other fields.
+      steamLink: identity?.appid ? `https://store.steampowered.com/app/${identity.appid}` : undefined,
+      // Two decimals are enough to get the exact minutes back.
+      hoursPlayed: playtimeForeverMin == null ? undefined : Number((playtimeForeverMin / 60).toFixed(2)),
+      ...item,
+      // The app shows the hours of the game itself before those of the library row.
+      ttbMedianMainH: identity?.ttbMedianMainH ?? item.ttbMedianMainH,
+    };
+  });
   const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-  return rows.map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
+  return rows.map((row) => Object.fromEntries(columns.map((column) => [column, writeNumber(row[column])])));
+}
+
+/** "11.383" would be read as thousands, so a third decimal is followed by a zero. */
+function writeNumber(value: unknown): unknown {
+  return typeof value === "number" ? String(value).replace(/\.\d{3}$/, "$&0") : value;
 }

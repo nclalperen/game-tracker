@@ -157,8 +157,7 @@ export default function GameEditor({ row, onClose }: EditorProps) {
     const found = appid ? await findSteamPrice(appid) : null;
     if (!found) return "Steam has no price for this game.";
     patch({ price: found.price, currency: found.currency });
-    await store({ price: found.price, currencyCode: found.currency });
-    return "Steam price saved.";
+    return "Steam price filled in. Press Save to keep it.";
   };
 
   const syncSteam = async () => {
@@ -219,7 +218,12 @@ export default function GameEditor({ row, onClose }: EditorProps) {
       danger: true,
     });
     if (!confirmed) return;
-    await db.library.delete(row.id);
+    await db.transaction("rw", db.library, db.plans, async () => {
+      await db.library.delete(row.id);
+      // The plan belongs to the game, so it stays while another copy does.
+      const copies = await db.library.where("identityId").equals(row.identityId).count();
+      if (copies === 0) await db.plans.where("identityId").equals(row.identityId).delete();
+    });
     invalidateGameDetails(row.identityId);
     void reloadLibrary();
     showToast(`${title || "Game"} deleted.`);

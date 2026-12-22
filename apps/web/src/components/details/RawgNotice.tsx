@@ -28,6 +28,17 @@ export default function RawgNotice({
       />
     );
   }
+  // Shown beside saved data too: the key looks fine in Settings, so nothing else would say it.
+  if (status === "key-refused") {
+    return (
+      <KeyPrompt
+        provider="rawg"
+        refused
+        description="Screenshots and descriptions come from RAWG. Your own data works without it."
+        onSaved={onRetry}
+      />
+    );
+  }
   const message = hasSavedData ? null : MESSAGES[status];
   return (
     <div role="status" className={message ? "flex items-center gap-3 rounded-[0.625rem] bg-fill px-3.5 py-2 text-sm" : "sr-only"}>

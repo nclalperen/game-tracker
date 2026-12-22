@@ -1,3 +1,4 @@
+import { splitIntoSittings } from "./finishPlanner";
 import type { LeftOut, LeftOutWhy, PlayGroup, PlayPick, PlayReason, SignalKey } from "./suggest";
 
 /** English wording for the ranker's structured reasons. */
@@ -33,10 +34,19 @@ export function formatDaysAgo(days: number): string {
   return days < 730 ? "over a year ago" : `${Math.floor(days / 365)} years ago`;
 }
 
-function formatSittings({ sittings, sittingMinutes, lastIsShorter }: Extract<PlayReason, { kind: "time-left" }>): string {
+function formatSittings({ hoursLeft, sittings, sittingMinutes }: Extract<PlayReason, { kind: "time-left" }>): string {
   if (sittings === 1) return "one sitting";
-  const text = `${sittings} sittings of ${formatMinutes(sittingMinutes)}`;
-  return lastIsShorter ? `${text}, the last one shorter` : text;
+  const time = formatMinutes(sittingMinutes);
+  const lengths = splitIntoSittings(Math.round(hoursLeft * 60), sittingMinutes);
+  const shorter = lengths.filter((minutes) => minutes < sittingMinutes).length;
+  if (shorter === sittings) return `${sittings} sittings of up to ${time}`;
+  return `${sittings} sittings of ${time}${describeShorter(shorter)}`;
+}
+
+/** The leftover makes the last sitting shorter, or the last two when it is shared between them. */
+function describeShorter(count: number): string {
+  if (count === 0) return "";
+  return count === 1 ? ", the last one shorter" : ", the last two shorter";
 }
 
 /** Sums up the sittings that follow the ones on screen, or null when there are none. */
@@ -44,10 +54,11 @@ export function describeMoreSittings(minutes: number[]): string | null {
   if (!minutes.length) return null;
   const [first] = minutes;
   if (minutes.length === 1) return `Then one more of ${formatMinutes(first)}.`;
-  const last = minutes[minutes.length - 1];
   const count = `Then ${minutes.length} more`;
-  if (last > first || minutes.slice(0, -1).some((value) => value !== first)) return `${count}.`;
-  return `${count} of ${formatMinutes(first)}${last < first ? ", the last one shorter" : ""}.`;
+  const different = minutes.findIndex((value) => value !== first);
+  const rest = different === -1 ? [] : minutes.slice(different);
+  if (rest.length > 2 || rest.some((value) => value >= first)) return `${count}.`;
+  return `${count} of ${formatMinutes(first)}${describeShorter(rest.length)}.`;
 }
 
 /** One short fact, for a scoring breakdown. */

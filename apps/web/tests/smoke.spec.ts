@@ -120,9 +120,12 @@ test("a game opens with its local data when RAWG is missing", async ({ page }) =
   await expect(details.getByText("RAWG did not answer, so the description and pictures may be missing.")).toBeVisible();
   await expect(page.getByText(/unable to load/i)).toHaveCount(0);
 
+  await expect(details.getByText(/sittings of up to 1 h, the time set on Suggestions/)).toBeVisible();
   await details.getByRole("button", { name: "Use this plan" }).click();
   await details.getByRole("checkbox", { name: /^Sitting 1 / }).check();
   await expect(details.getByRole("heading", { name: /^Your plan: 1 of \d+ sittings done$/ })).toBeVisible();
+  await expect(details.getByRole("heading", { name: "19 h left" })).toBeVisible();
+  await expect(details.getByRole("checkbox", { name: /^Sitting 1 / })).toBeChecked();
 });
 
 test("the details and Suggestions share one plan, and ticked sittings count as played", async ({ page }) => {

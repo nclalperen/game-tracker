@@ -288,7 +288,14 @@ export default function LibraryPage() {
                   onOpen={toggleGame}
                 />
               ) : (
-                <LibraryTable rows={shown} sort={sort} onSort={sortByColumn} openId={openId} onOpen={toggleGame} />
+                <LibraryTable
+                  rows={shown}
+                  sort={sort}
+                  onSort={sortByColumn}
+                  openId={openId}
+                  onOpen={toggleGame}
+                  onEdit={(row) => setEditingId(row.id)}
+                />
               )}
             </section>
           </>

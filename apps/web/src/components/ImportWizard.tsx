@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import Modal from "./Modal";
 import {
   db,
@@ -8,6 +8,7 @@ import {
   replaceSteamRecentRows,
   setSetting,
   upsertWishlist,
+  withoutSteamAmounts,
   type EnrichStatus,
   type SteamOwnedRow,
   type SteamRecentRow,
@@ -18,6 +19,8 @@ import {
   type EnrichRow,
   type RunnerSnapshot,
 } from "@/state/enrichmentRunner";
+import { openImportReview } from "@/state/importReview";
+import { getSteamRegion, saveForRegion, setSteamRegion as saveSteamRegion } from "@/state/steamRegion";
 import { isTauri } from "@/desktop/bridge";
 import {
   ensureSteamId,
@@ -29,19 +32,34 @@ import {
   type SteamRecentlyPlayed,
 } from "@/desktop/steamBridge";
 import {
+  extractTitle,
+  findSteamLink,
+  mergeGames,
   normalizeCurrencyCode,
+  normalizeStatus,
   parseAmount,
+  readPriceCurrency,
   rowsToEntities,
+  type CsvTable,
   type FieldMap,
+  type Games,
   type IncomingRow,
   type Identity,
   type LibraryItem,
+  type MergedGames,
+  type MergeOptions,
+  type NotUnderstood,
+  type UnclearReason,
   type Account,
   nanoid,
 } from "@tracker/core";
+import { NotUnderstoodValues, UntitledRows } from "@/components/ImportGaps";
+import { ReadingChoice, ReadingNote, type Reading } from "@/components/ImportReading";
+import ImportReviewTable from "@/components/ImportReviewTable";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
 import { formatMoney } from "@/utils/currency";
+import { readOwnGames } from "@/utils/seed";
 import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
@@ -76,8 +94,13 @@ type ImportWizardProps = {
 type PreviewBundle = {
   identities: Identity[];
   library: LibraryItem[];
-  /** Rows of the file that held no game. */
-  skipped?: number;
+  /** What the rows of the file without a title do hold. */
+  untitled?: IncomingRow[];
+  notUnderstood?: NotUnderstood[];
+  /** Library rows from the lines of a plain list that had no link. */
+  withoutLink?: string[];
+  /** How the rows are joined with the games that are there already. */
+  merge: MergeOptions;
 };
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -85,11 +108,24 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [fileName, setFileName] = useState<string>("");
   const [rawRows, setRawRows] = useState<IncomingRow[]>([]);
   const [fieldMap, setFieldMap] = useState<FieldMap>({});
-  const [priceCurrency, setPriceCurrency] = useState<string | null>(null);
+  const [isList, setIsList] = useState(false);
+  /** The text of a CSV file, to read it again the other way. Null for JSON. */
+  const [csvText, setCsvText] = useState<string | null>(null);
+  /** The column choices of the reading that is not shown, once there are any. */
+  const [otherFieldMap, setOtherFieldMap] = useState<FieldMap | null>(null);
+  const [usualCurrency, setUsualCurrency] = useState<string | null>(null);
+  /** Undefined until the user picks one. */
+  const [chosenCurrency, setChosenCurrency] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
+  const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  /** The library that the review is worked out from. Null until it is read. */
+  const [ownGames, setOwnGames] = useState<Games | null>(null);
+  const [useFileValues, setUseFileValues] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
+  /** The last import: entries it added, and rows it left out. The other rows were there before. */
+  const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
   const [autoStartEnrich, setAutoStartEnrich] = useState(true);
   const [steamId, setSteamId] = useState<string | null>(null);
   const [steamRegion, setSteamRegion] = useState("us");
@@ -98,6 +134,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [steamImporting, setSteamImporting] = useState(false);
   const [steamWishlistImporting, setSteamWishlistImporting] = useState(false);
   const [wishlistSummary, setWishlistSummary] = useState<{ count: number; titles: string[] } | null>(null);
+
+  /** The file that is being read. Only the last one that was asked for is shown. */
+  const pendingRead = useRef<object | null>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  /** The step in which the last click began, for the second click of a double click. */
+  const clickedStep = useRef<Step | null>(null);
 
   const { snapshot, start, pause, resume, halt } = useEnrichmentRunner();
 
@@ -108,6 +150,22 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     return Array.from(keys);
   }, [rawRows]);
+
+  /** The columns that games get their Steam numbers from. */
+  const steamColumns = useMemo(() => {
+    const titled = rawRows.filter((row) => !fieldMap.title || extractTitle(String(row[fieldMap.title] ?? "")));
+    return [...new Set(titled.flatMap((row) => findSteamLink(row)?.column ?? []))];
+  }, [rawRows, fieldMap.title]);
+
+  /** Undefined when there is no choice: for JSON, and for games from Steam, which have no rows. */
+  const reading: Reading | undefined = csvText == null || !rawRows.length ? undefined : isList ? "list" : "table";
+
+  // Once a file names currencies, a price without one is an exception: ask, don't assume.
+  const namesCurrencies = useMemo(
+    () => Boolean(fieldMap.currencyCode) || rawRows.some((row) => hasMarkedPrice(row, fieldMap)),
+    [fieldMap, rawRows],
+  );
+  const priceCurrency = chosenCurrency !== undefined ? chosenCurrency : namesCurrencies ? null : usualCurrency;
 
   useEffect(() => {
     if (!open) {
@@ -121,6 +179,32 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
   }, [open, snapshot.sessionId, rawRows.length]);
 
+  // The library can change while the window is closed, so each visit to the review reads it again.
+  // A layout effect, so that the old state is not even drawn once.
+  useLayoutEffect(() => {
+    if (!open || step !== "review") return;
+    let cancelled = false;
+    const leaveReview = openImportReview();
+    setOwnGames(null);
+    readOwnGames().then(
+      (games) => {
+        if (!cancelled) setOwnGames(games);
+      },
+      (err) => {
+        if (!cancelled) setError(err?.message || "Failed to read your library.");
+      },
+    );
+    return () => {
+      cancelled = true;
+      leaveReview();
+    };
+  }, [open, step, preview]);
+
+  // A button that is gone after its own click takes the focus with it. Keep it in the window.
+  useEffect(() => {
+    if (open && document.activeElement === document.body) contentRef.current?.focus({ preventScroll: true });
+  });
+
   useEffect(() => {
     let cancelled = false;
     if (!open || !isTauri) {
@@ -129,14 +213,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     (async () => {
       try {
-        const [storedId, storedRegion, storedLang] = await Promise.all([
+        const [storedId, region, storedLang] = await Promise.all([
           getSetting<string>("steam.myId"),
-          getSetting<string>("steam.region"),
+          getSteamRegion(),
           getSetting<string>("steam.lang"),
         ]);
         if (cancelled) return;
         setSteamId(storedId ?? null);
-        const region = (storedRegion || localStorage.getItem("steam_cc") || "us").toLowerCase();
         const language = (storedLang || localStorage.getItem("steam_lang") || "en").toLowerCase();
         setSteamRegion(region);
         setSteamLanguage(language);
@@ -153,8 +236,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   }, [open]);
 
   const resetWizard = () => {
+    pendingRead.current = null;
     setFileName("");
     setRawRows([]);
+    setCsvText(null);
+    setOtherFieldMap(null);
     setFieldMap({});
     setPreview(null);
     setPendingEnrichRows([]);
@@ -167,11 +253,57 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     onClose();
   };
 
+  /** Shows a file as it was just read, with nothing left out. */
+  const showRows = ({ rows, isList }: Pick<CsvTable, "rows" | "isList">, map = guessFieldMap(rows)) => {
+    setRawRows(rows);
+    setIsList(isList);
+    setLeftOut(new Set());
+    setPreview(null);
+    setFieldMap(map);
+    setStep("map");
+    setError(null);
+  };
+
+  /** Goes back a step, without a message or a reading that belongs to the step before. */
+  const goBack = (to: Step) => {
+    pendingRead.current = null;
+    setError(null);
+    setStep(to);
+  };
+
+  const readAgainAs = async (as: Reading) => {
+    pendingRead.current = null;
+    if (csvText == null || as === reading) return;
+    const read = (pendingRead.current = {});
+    try {
+      const table = await parseCsvWithWorker(csvText, as);
+      if (pendingRead.current !== read) return;
+      pendingRead.current = null;
+      if (!table.rows.length) {
+        setError(
+          as === "table"
+            ? "This file can't be read as a table. It has only one line, and that would be the column names."
+            : "This file can't be read as a list. It has no line with a game.",
+        );
+        return;
+      }
+      setOtherFieldMap(fieldMap);
+      showRows(table, otherFieldMap ?? undefined);
+    } catch (err: any) {
+      if (pendingRead.current !== read) return;
+      pendingRead.current = null;
+      setError(err?.message || "Failed to read file.");
+    }
+  };
+
   const handleFile = async (file: File) => {
+    const read = (pendingRead.current = {});
     try {
       const text = await file.text();
+      const isJson = file.name.endsWith(".json");
       let rows: IncomingRow[];
-      if (file.name.endsWith(".json")) {
+      let list = false;
+      if (isJson) {
         const parsed = JSON.parse(text);
         if (isBackupContent(parsed)) {
           throw new Error("This is a Game Tracker backup. Restore it in Settings, under Keys and data.");
@@ -183,19 +315,23 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       } else {
         const parsed = await parseCsvWithWorker(text);
         rows = parsed.rows as IncomingRow[];
+        list = parsed.isList;
       }
       if (!rows.length) {
         throw new Error("No rows detected in file.");
       }
+      const currency = await getPriceCurrency();
+      if (pendingRead.current !== read) return;
+      pendingRead.current = null;
+      setUsualCurrency(currency);
+      setChosenCurrency(undefined);
       setFileName(file.name);
-      setRawRows(rows);
-      const guessed = guessFieldMap(rows);
-      setFieldMap(guessed);
-      // With a currency column, a price that lacks one is an exception: ask, don't assume.
-      setPriceCurrency(guessed.currencyCode ? null : await getPriceCurrency());
-      setStep("map");
-      setError(null);
+      setCsvText(isJson ? null : text);
+      setOtherFieldMap(null);
+      showRows({ rows, isList: list });
     } catch (err: any) {
+      if (pendingRead.current !== read) return;
+      pendingRead.current = null;
       setError(err?.message || "Failed to read file.");
     }
   };
@@ -224,10 +360,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       const region = (steamRegion || "us").toLowerCase();
       const language = (steamLanguage || "en").toLowerCase();
       await Promise.all([
-        setSetting("steam.region", region),
+        saveSteamRegion(region),
         setSetting("steam.lang", language),
       ]);
-      localStorage.setItem("steam_cc", region);
       localStorage.setItem("steam_lang", language);
       updateWishlistSync("Fetching Steam wishlist…");
       const wishlistRows = await getSteamWishlist(normalizedId, region, language);
@@ -256,7 +391,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           lastFetchedISO: timestamp,
         };
       });
-      await upsertWishlist(items);
+      const saved = await saveForRegion(region, () => upsertWishlist(items));
+      // The region was changed during the sync: keep the games, but not the other region's prices.
+      if (!saved) await upsertWishlist(items.map(withoutSteamAmounts));
       updateWishlistSync("Wishlist saved.", { current: items.length, total: items.length });
       setWishlistSummary({
         count: items.length,
@@ -343,100 +480,45 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           installMap.set(install.appId, install);
         }
       });
-      const appIds = owned
-        .map((game) => game.appId)
-        .filter((id): id is number => typeof id === "number" && Number.isFinite(id) && id > 0);
-      const existingIdentities = appIds.length
-        ? await db.identities.where("appid").anyOf(appIds).toArray()
-        : [];
-      const existingByAppId = new Map(existingIdentities.map((identity) => [identity.appid!, identity]));
-      const existingLibrary = existingIdentities.length
-        ? await db.library.where("identityId").anyOf(existingIdentities.map((i) => i.id)).toArray()
-        : [];
-      const libraryByIdentity = new Map<string, LibraryItem>();
-      for (const item of existingLibrary) {
-        const current = libraryByIdentity.get(item.identityId);
-        const accountIsSteam = (item.accountId ?? "").toLowerCase() === STEAM_ACCOUNT_ID;
-        if (!current || (accountIsSteam && (current.accountId ?? "").toLowerCase() !== STEAM_ACCOUNT_ID)) {
-          libraryByIdentity.set(item.identityId, item);
-        }
-      }
-      const identityMap = new Map<string, Identity>();
-      const libraryMap = new Map<string, LibraryItem>();
-      for (const game of owned) {
-        if (!game.appId || game.appId <= 0) continue;
-        const existingIdentity = existingByAppId.get(game.appId);
-        const identityId = existingIdentity?.id ?? `steam-${game.appId}`;
-        const title = (existingIdentity?.title || game.name || `Steam App ${game.appId}`).trim();
-        if (!title) continue;
-        const identity: Identity = existingIdentity
-          ? {
-              ...existingIdentity,
-              title: existingIdentity.title || title,
-              platform: existingIdentity.platform ?? "PC",
-              appid: existingIdentity.appid ?? game.appId,
-            }
-          : {
-              id: identityId,
-              title,
-              platform: "PC",
-              appid: game.appId,
-            };
-        identityMap.set(identity.id, identity);
-        const existingLibraryItem = libraryByIdentity.get(identity.id);
-        const libraryId = existingLibraryItem?.id ?? nanoid();
-        const services = new Set<string>(existingLibraryItem?.services ?? []);
-        services.add("Steam");
-        const lastPlayedISO =
-          game.lastPlayedAt && Number.isFinite(game.lastPlayedAt)
-            ? new Date(game.lastPlayedAt * 1000).toISOString()
-            : existingLibraryItem?.lastPlayedAtISO;
-        const mergedLibrary: LibraryItem = existingLibraryItem
-          ? { ...existingLibraryItem }
-          : {
-              id: libraryId,
-              identityId: identity.id,
-              status: "Owned",
-              memberId: "everyone",
-            };
-        mergedLibrary.id = libraryId;
-        mergedLibrary.identityId = identity.id;
-        const previousAccountId = existingLibraryItem?.accountId ?? null;
-        mergedLibrary.accountId =
-          previousAccountId && previousAccountId.toLowerCase() !== STEAM_ACCOUNT_ID
-            ? previousAccountId
-            : STEAM_ACCOUNT_ID;
-        mergedLibrary.services = Array.from(services);
-        mergedLibrary.source = "steam";
-        mergedLibrary.playtimeForeverMin = game.playtimeForeverMin;
-        mergedLibrary.playtimeTwoWeeksMin = game.playtimeTwoWeeksMin ?? null;
-        mergedLibrary.lastPlayedAtISO = lastPlayedISO;
-        const install = installMap.get(game.appId);
-        if (install) {
-          mergedLibrary.installed = true;
-          mergedLibrary.installPath = install.installPath ?? undefined;
-          mergedLibrary.installDir = install.installDir ?? undefined;
-          mergedLibrary.sizeOnDisk = install.sizeOnDisk ?? undefined;
-        }
-        libraryMap.set(libraryId, mergedLibrary);
-      }
-      const identities = Array.from(identityMap.values());
-      const libraryItems = Array.from(libraryMap.values());
-      if (!libraryItems.length) {
+      const games = owned.filter((game) => game.appId > 0);
+      if (!games.length) {
         setError("Steam library import produced no entries.");
         setSteamImporting(false);
         return;
       }
-      await setSetting("steam.lastSyncAt", timestamp);
-      const identityById = new Map(identities.map((identity) => [identity.id, identity]));
-      const tasks: EnrichRow[] = libraryItems.map((item) => ({
-        id: item.id,
-        identityId: item.identityId,
-        title: identityById.get(item.identityId)?.title ?? "Untitled",
-        appid: identityById.get(item.identityId)?.appid,
+      const identities: Identity[] = games.map((game) => ({
+        id: `steam-${game.appId}`,
+        title: game.name.trim() || `Steam App ${game.appId}`,
+        platform: "PC",
+        appid: game.appId,
       }));
-      setPreview({ identities, library: libraryItems });
-      setPendingEnrichRows(tasks);
+      const libraryItems: LibraryItem[] = games.map((game) => {
+        const install = installMap.get(game.appId);
+        return {
+          id: nanoid(),
+          identityId: `steam-${game.appId}`,
+          status: "Owned",
+          memberId: "everyone",
+          accountId: STEAM_ACCOUNT_ID,
+          services: ["Steam"],
+          source: "steam",
+          playtimeForeverMin: game.playtimeForeverMin,
+          playtimeTwoWeeksMin: game.playtimeTwoWeeksMin ?? null,
+          lastPlayedAtISO: game.lastPlayedAt ? new Date(game.lastPlayedAt * 1000).toISOString() : undefined,
+          ...(install
+            ? {
+                installed: true,
+                installPath: install.installPath ?? undefined,
+                installDir: install.installDir ?? undefined,
+                sizeOnDisk: install.sizeOnDisk ?? undefined,
+              }
+            : {}),
+        };
+      });
+      await setSetting("steam.lastSyncAt", timestamp);
+      setOwnGames(await readOwnGames());
+      setPreview({ identities, library: libraryItems, merge: { mode: "refresh", noMembers: true } });
+      setLeftOut(new Set());
       setFileName("Steam owned games");
       setRawRows([]);
       setFieldMap({});
@@ -450,6 +532,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   };
 
   const buildPreview = () => {
+    // The file is being read the other way, and its columns are about to change.
+    if (pendingRead.current) return;
     if (!rawRows.length) {
       setError("No rows loaded.");
       return;
@@ -459,7 +543,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       return;
     }
     try {
-      const bundle = rowsToEntities(rawRows, fieldMap);
+      const bundle = rowsToEntities(rawRows, fieldMap, isList);
       if (priceCurrency) {
         for (const item of bundle.library) {
           if (item.price != null) item.currencyCode ??= priceCurrency;
@@ -469,15 +553,18 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         setError("Import produced no library rows.");
         return;
       }
-      setPreview(bundle);
-      const identityById = new Map(bundle.identities.map((i) => [i.id, i] as const));
-      const tasks: EnrichRow[] = bundle.library.map((item) => ({
-        id: item.id,
-        identityId: item.identityId,
-        title: identityById.get(item.identityId)?.title ?? "Untitled",
-        appid: identityById.get(item.identityId)?.appid,
-      }));
-      setPendingEnrichRows(tasks);
+      setUseFileValues(false);
+      // The same file gives its rows in the same order, but with new ids.
+      const wasLeftOut = (index: number) => leftOut.has(preview?.library[index]?.id ?? "");
+      setLeftOut(new Set(bundle.library.filter((_, index) => wasLeftOut(index)).map((item) => item.id)));
+      setPreview({
+        ...bundle,
+        merge: {
+          mode: "fill",
+          noMembers: !fieldMap.memberId,
+          statusUnknown: rowsWithoutStatus(rawRows, fieldMap, bundle.library),
+        },
+      });
       setStep("review");
       setError(null);
     } catch (err: any) {
@@ -485,19 +572,43 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
   };
 
+  /**
+   * Works the import out again from the library as it is now, and writes that, unless it differs from
+   * `merged` in something the review shows. What a look-up has found in the meantime is kept that way.
+   */
   const handleImport = async () => {
-    if (!preview) return;
+    if (!preview || !ownGames || !merged || importing || pendingRead.current) return;
     setImporting(true);
     setError(null);
     try {
-      await db.transaction("rw", db.identities, db.library, async () => {
-        if (preview.identities.length) {
-          await db.identities.bulkPut(preview.identities);
+      const { own, result, stopped } = await db.transaction("rw", db.identities, db.library, async () => {
+        const own = await readOwnGames();
+        const result = mergePreview(preview, own, leftOut, useFileValues);
+        const stopped = describeShown(result, own) !== describeShown(merged, ownGames);
+        if (!stopped) {
+          await db.identities.bulkPut(result.identities);
+          await db.library.bulkPut(result.library);
         }
-        if (preview.library.length) {
-          await db.library.bulkPut(preview.library);
-        }
+        return { own, result, stopped };
       });
+      if (stopped) {
+        setOwnGames(own);
+        setImporting(false);
+        setError(
+          'Your library changed in the meantime, so nothing was imported. The review now shows the new state. Press "Import rows" again to import it.',
+        );
+        return;
+      }
+      setOutcome({ added: result.newEntries, notImported: result.notImported.length });
+      const identityById = new Map(result.identities.map((identity) => [identity.id, identity]));
+      setPendingEnrichRows(
+        result.library.map((item) => ({
+          id: item.id,
+          identityId: item.identityId,
+          title: identityById.get(item.identityId)?.title ?? "Untitled",
+          appid: identityById.get(item.identityId)?.appid,
+        })),
+      );
       if (onImported) {
         await onImported();
       }
@@ -518,11 +629,35 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Enrichment already running. Pause or halt it first.");
       return;
     }
-    const region = steamRegion.toLowerCase();
-    start(pendingEnrichRows, { region });
+    start(pendingEnrichRows);
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
-  }, [pendingEnrichRows, snapshot.sessionId, start, steamRegion]);
+  }, [pendingEnrichRows, snapshot.sessionId, start]);
+
+  const merged = useMemo(
+    () => (step === "review" && preview && ownGames ? mergePreview(preview, ownGames, leftOut, useFileValues) : null),
+    [step, preview, ownGames, leftOut, useFileValues],
+  );
+  const statusFromOtherRow = useMemo(
+    () =>
+      preview && ownGames && merged?.repeated.length && preview.notUnderstood?.some(({ field }) => field === "status")
+        ? rowsWithStatusFromOther(preview, ownGames, leftOut, useFileValues)
+        : new Set<string>(),
+    [preview, ownGames, merged, leftOut, useFileValues],
+  );
+
+  /**
+   * The first click of a double click can bring a new step, and the second one then hits whatever
+   * stands there now. So buttons ignore the second one, and after a new step everything does.
+   */
+  const ignoreSecondClick = (event: MouseEvent<HTMLElement>) => {
+    if (event.detail <= 1) {
+      clickedStep.current = step;
+    } else if (clickedStep.current !== step || (event.target as Element).closest("button")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
 
   const stepIndex = STEPS.indexOf(step);
 
@@ -541,12 +676,19 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       </div>
 
       {error && (
-        <div className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
+        <div role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
           {error}
         </div>
       )}
 
-      <div className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2">
+      <div
+        ref={contentRef}
+        role="group"
+        aria-label={STEP_LABELS[step]}
+        tabIndex={-1}
+        className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2"
+        onClickCapture={ignoreSecondClick}
+      >
         {step === "source" && (
           <SourceStep
             fileName={fileName}
@@ -565,20 +707,37 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "map" && (
           <MapStep
             columns={columns}
+            steamColumns={steamColumns}
+            reading={reading}
+            onRead={readAgainAs}
             fieldMap={fieldMap}
             onChange={setFieldMap}
             hasPricesWithoutCurrency={rawRows.some((row) => isPriceWithoutCurrency(row, fieldMap))}
+            namesCurrencies={namesCurrencies}
             priceCurrency={priceCurrency}
-            onPriceCurrencyChange={setPriceCurrency}
-            onBack={() => setStep("source")}
+            onPriceCurrencyChange={setChosenCurrency}
+            onBack={() => goBack("source")}
             onNext={buildPreview}
           />
         )}
 
-        {step === "review" && preview && (
+        {step === "review" && !ownGames && !error ? (
+          <p className="text-sm text-zinc-600">Reading your library...</p>
+        ) : null}
+
+        {step === "review" && preview && merged && (
           <ReviewStep
             preview={preview}
-            onBack={() => setStep("map")}
+            merged={merged}
+            statusFromOtherRow={statusFromOtherRow}
+            reading={reading}
+            onRead={readAgainAs}
+            priceCurrency={priceCurrency}
+            useFileValues={useFileValues}
+            onUseFileValuesChange={setUseFileValues}
+            leftOut={leftOut}
+            onLeftOutChange={setLeftOut}
+            onBack={() => goBack("map")}
             onImport={handleImport}
             importing={importing}
             autoStart={autoStartEnrich}
@@ -589,6 +748,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "enrich" && (
           <EnrichStep
             pendingRows={pendingEnrichRows}
+            outcome={outcome}
             autoStart={autoStartEnrich}
             onStart={handleStartEnrichment}
             onClose={handleClose}
@@ -698,7 +858,7 @@ function SourceStep({
         </div>
       </div>
 
-      <label className="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-6 py-8 text-center hover:border-zinc-400">
+      <label className="relative flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-6 py-8 text-center hover:border-zinc-400 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-emerald-500">
         <span className="text-sm font-medium text-zinc-700">
           {fileName ? "Replace file" : "Select a file"}
         </span>
@@ -706,7 +866,7 @@ function SourceStep({
         <input
           type="file"
           accept=".csv,.json"
-          className="hidden"
+          className="sr-only"
           onChange={(event) => {
             const file = event.target.files?.[0];
             if (file) onFile(file);
@@ -729,18 +889,28 @@ function SourceStep({
 
 function MapStep({
   columns,
+  steamColumns,
+  reading,
+  onRead,
   fieldMap,
   onChange,
   hasPricesWithoutCurrency,
+  namesCurrencies,
   priceCurrency,
   onPriceCurrencyChange,
   onBack,
   onNext,
 }: {
   columns: string[];
+  /** Columns whose Steam links are used, whether or not they are matched with a field. */
+  steamColumns: string[];
+  /** How the file was read, if it can be read in two ways. */
+  reading?: Reading;
+  onRead: (reading: Reading) => void;
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
   hasPricesWithoutCurrency: boolean;
+  namesCurrencies: boolean;
   priceCurrency: string | null;
   onPriceCurrencyChange: (code: string | null) => void;
   onBack: () => void;
@@ -762,7 +932,7 @@ function MapStep({
   ];
 
   const used = new Set(Object.values(fieldMap));
-  const ignored = columns.filter((column) => !used.has(column));
+  const ignored = columns.filter((column) => !used.has(column) && !steamColumns.includes(column));
 
   const handleSelect = (key: keyof FieldMap, value: string) => {
     onChange({
@@ -771,8 +941,31 @@ function MapStep({
     });
   };
 
+  const buttons = (
+    <div className="flex justify-between pt-2">
+      <button type="button" className="btn-ghost" onClick={onBack}>
+        Back
+      </button>
+      <button type="button" className="btn" onClick={onNext}>
+        Continue
+      </button>
+    </div>
+  );
+  const choice = reading ? <ReadingChoice reading={reading} onRead={onRead} /> : null;
+
+  // A list has nothing to match.
+  if (reading === "list") {
+    return (
+      <div className="space-y-4">
+        {choice}
+        {buttons}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {choice}
       <p className="text-sm text-zinc-600">
         Match the columns from your file to Game Tracker fields. Required fields are marked.
       </p>
@@ -805,10 +998,16 @@ function MapStep({
         </p>
       ) : null}
 
+      {steamColumns.length ? (
+        <p className="text-sm text-zinc-600">
+          <strong>Steam numbers</strong> come from the links in: {steamColumns.join(", ")}
+        </p>
+      ) : null}
+
       {hasPricesWithoutCurrency ? (
         <div className="space-y-1 border-t border-zinc-200 pt-4">
           <CurrencySelect
-            label={fieldMap.currencyCode ? "Prices with no currency of their own are in" : "Prices in this file are in"}
+            label={namesCurrencies ? "Prices with no currency of their own are in" : "Prices in this file are in"}
             value={priceCurrency}
             placeholder="Not sure"
             onChange={onPriceCurrencyChange}
@@ -819,20 +1018,22 @@ function MapStep({
         </div>
       ) : null}
 
-      <div className="flex justify-between pt-2">
-        <button type="button" className="btn-ghost" onClick={onBack}>
-          Back
-        </button>
-        <button type="button" className="btn" onClick={onNext}>
-          Continue
-        </button>
-      </div>
+      {buttons}
     </div>
   );
 }
 
 function ReviewStep({
   preview,
+  merged,
+  statusFromOtherRow,
+  reading,
+  onRead,
+  priceCurrency,
+  useFileValues,
+  onUseFileValuesChange,
+  leftOut,
+  onLeftOutChange,
   onBack,
   onImport,
   importing,
@@ -840,56 +1041,168 @@ function ReviewStep({
   onAutoStartChange,
 }: {
   preview: PreviewBundle;
+  /** What the import will do to the library. */
+  merged: MergedGames;
+  /** Ids of rows whose status was not understood, but whose new game gets one from another row. */
+  statusFromOtherRow: ReadonlySet<string>;
+  /** How the file was read, if it can be read in two ways. */
+  reading?: Reading;
+  onRead: (reading: Reading) => void;
+  priceCurrency: string | null;
+  useFileValues: boolean;
+  onUseFileValuesChange: (value: boolean) => void;
+  /** Ids of the library rows that will not be imported. */
+  leftOut: ReadonlySet<string>;
+  onLeftOutChange: (ids: ReadonlySet<string>) => void;
   onBack: () => void;
   onImport: () => void;
   importing: boolean;
   autoStart: boolean;
   onAutoStartChange: (value: boolean) => void;
 }) {
-  const topRows = preview.library.slice(0, 6);
+  const unclear = new Set(merged.notImported.map((row) => row.id));
+  const library = preview.library.filter((item) => !leftOut.has(item.id) && !unclear.has(item.id));
   const identityById = new Map(preview.identities.map((i) => [i.id, i] as const));
+  const untitled = preview.untitled ?? [];
+  const withoutLink = new Set(preview.withoutLink);
+  const unsure = preview.library.filter((item) => withoutLink.has(item.id));
+
+  const toggle = (id: string) => {
+    const next = new Set(leftOut);
+    if (!next.delete(id)) next.add(id);
+    onLeftOutChange(next);
+  };
 
   return (
     <div className="space-y-4">
+      {reading ? <ReadingNote reading={reading} onRead={onRead} disabled={importing} /> : null}
+
       <p className="text-sm text-zinc-600">
-        {preview.identities.length} identities and {preview.library.length} library rows detected.
-        {preview.skipped
-          ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
+        {countOf(library.length, "row")} with {countOf(merged.newGames + merged.knownGames, "game")} detected.
+        {untitled.length
+          ? ` ${untitled.length} ${untitled.length === 1 ? "row has" : "rows have"} no game title and will be left out.`
           : ""}
       </p>
+      <UntitledRows rows={untitled} isList={reading === "list"} />
+      <NotUnderstoodValues
+        values={preview.notUnderstood ?? []}
+        priceCurrency={priceCurrency}
+        statusFromOtherRow={statusFromOtherRow}
+      />
 
-      <div className="max-h-64 overflow-auto rounded-md border border-zinc-200">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Title</th>
-              <th>Platform</th>
-              <th>Status</th>
-              <th>Member</th>
-            </tr>
-          </thead>
-          <tbody>
-            {topRows.map((row) => {
-              const identity = identityById.get(row.identityId);
-              return (
-                <tr key={row.id}>
-                  <td>{identity?.title ?? "-"}</td>
-                  <td>{identity?.platform ?? "-"}</td>
-                  <td>{row.status}</td>
-                  <td>{row.memberId ?? "everyone"}</td>
-                </tr>
-              );
-            })}
-            {preview.library.length > topRows.length && (
-              <tr>
-                <td colSpan={4} className="text-xs text-zinc-500">
-                  Showing first {topRows.length} rows of {preview.library.length}.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
+      <div className="space-y-2 text-sm">
+        <p>
+          <strong>{describeMerge(merged)}</strong>
+        </p>
+        {merged.notImported.length ? (
+          <div>
+            <p>
+              {merged.notImported.length === 1
+                ? "1 row is not imported, because it fits more than one game or entry:"
+                : `${merged.notImported.length} rows are not imported, because each fits more than one game or entry:`}
+            </p>
+            <ul aria-label="Rows not imported" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.notImported.map(({ id, title, reason }) => (
+                <li key={id}>
+                  {title}: {UNCLEAR[reason].why}
+                </li>
+              ))}
+            </ul>
+            <p className="text-zinc-600">
+              {(Object.keys(UNCLEAR) as UnclearReason[])
+                .filter((reason) => merged.notImported.some((row) => row.reason === reason))
+                .map((reason) => UNCLEAR[reason].help)
+                .join(" ")}
+            </p>
+          </div>
+        ) : null}
+        {merged.withoutNumber.length ? (
+          <div>
+            <p>
+              {merged.withoutNumber.length === 1
+                ? "1 of your games stays as it is, without a Steam number, because other games have the same title:"
+                : `${merged.withoutNumber.length} of your games stay as they are, without a Steam number, because other games have the same titles:`}
+            </p>
+            <ul aria-label="Games without a Steam number" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.withoutNumber.map((title, index) => (
+                <li key={index}>{title}</li>
+              ))}
+            </ul>
+            <p className="text-zinc-600">
+              If yours is one of the games in this import, enter its "Steam app ID" in the game's editor before you import.
+            </p>
+          </div>
+        ) : null}
+        {merged.repeated.length ? (
+          <div>
+            <p>
+              {merged.repeated.length === 1
+                ? "1 row repeats a game of this import and will be joined with it:"
+                : `${merged.repeated.length} rows repeat games of this import and will be joined with them:`}
+            </p>
+            <ul aria-label="Joined rows" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.repeated.map((title, index) => (
+                <li key={index}>{title}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {merged.otherTitles.length ? (
+          <ul aria-label="Same Steam number, other title" className="max-h-32 list-disc overflow-auto pl-5">
+            {merged.otherTitles.map(({ title, takenAs }) => (
+              <li key={`${title}\n${takenAs}`}>
+                {title} is taken as {takenAs}, same Steam number.
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {!merged.knownGames && !merged.notImported.length ? null : preview.merge.mode === "refresh" ? (
+          <p className="text-zinc-600">Games you have keep their title, price and status. Steam updates the hours played.</p>
+        ) : (
+          <div>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={useFileValues}
+                onChange={(event) => onUseFileValuesChange(event.target.checked)}
+              />
+              Use the file's values for games I already have
+            </label>
+            <p className="text-zinc-600">
+              {useFileValues
+                ? "What the file says replaces what you have, titles included."
+                : "What you have stays. Only empty fields are filled from the file."}
+            </p>
+          </div>
+        )}
       </div>
+
+      {unsure.length ? (
+        <fieldset className="space-y-1 text-sm">
+          <legend className="text-zinc-600">
+            {unsure.length === 1 ? "This line has" : `These ${unsure.length} lines have`} no link. Untick what is not a game.
+          </legend>
+          <div className="max-h-40 space-y-1 overflow-auto">
+            {unsure.map((item) => (
+              <label key={item.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={!leftOut.has(item.id)} onChange={() => toggle(item.id)} />
+                {identityById.get(item.identityId)?.title}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ) : null}
+
+      {merged.library.length ? (
+        <div className="space-y-1 text-sm">
+          <p className="text-zinc-600">
+            {merged.library.length === 1
+              ? "This is how the entry will be in your library:"
+              : `This is how the ${merged.library.length} entries will be in your library:`}
+          </p>
+          <ImportReviewTable games={merged} />
+        </div>
+      ) : null}
 
       <label className="flex items-center gap-2 text-sm text-zinc-600">
         <input
@@ -904,7 +1217,14 @@ function ReviewStep({
         <button type="button" className="btn-ghost" onClick={onBack} disabled={importing}>
           Back
         </button>
-        <button type="button" className="btn" onClick={onImport} disabled={importing}>
+        {/* Not disabled while importing, as that would take the focus away. */}
+        <button
+          type="button"
+          className="btn"
+          onClick={onImport}
+          disabled={!(library.length + unclear.size)}
+          aria-disabled={importing || undefined}
+        >
           {importing ? "Importing..." : "Import rows"}
         </button>
       </div>
@@ -914,6 +1234,7 @@ function ReviewStep({
 
 function EnrichStep({
   pendingRows,
+  outcome,
   autoStart,
   onStart,
   onClose,
@@ -924,6 +1245,7 @@ function EnrichStep({
   halt,
 }: {
   pendingRows: EnrichRow[];
+  outcome: { added: number; notImported: number };
   autoStart: boolean;
   onStart: () => void;
   onClose: () => void;
@@ -968,7 +1290,14 @@ function EnrichStep({
         </header>
         {!hasSession && pendingRows.length > 0 && (
           <p className="text-sm text-zinc-600">
-            {pendingRows.length} newly imported rows are ready for enrichment.
+            {describeImported(pendingRows.length, outcome.added)}
+          </p>
+        )}
+        {outcome.notImported > 0 && (
+          <p className="text-sm text-zinc-600">
+            {outcome.notImported === 1
+              ? "1 row was not imported, because it fits more than one game or entry."
+              : `${outcome.notImported} rows were not imported, because each fits more than one game or entry.`}
           </p>
         )}
         {hasSession && (
@@ -1180,9 +1509,120 @@ function statusLabel(status: EnrichStatus) {
   }
 }
 
+function mergePreview(
+  preview: PreviewBundle,
+  own: Games,
+  leftOut: ReadonlySet<string>,
+  useFileValues: boolean,
+): MergedGames {
+  const library = preview.library.filter((item) => !leftOut.has(item.id));
+  const { merge } = preview;
+  return mergeGames(
+    own,
+    { identities: preview.identities, library },
+    { ...merge, mode: merge.mode === "fill" && useFileValues ? "replace" : merge.mode },
+  );
+}
+
+/**
+ * What the review shows of a result, as text, to compare two. `own` is the library that the result was
+ * worked out from. A game that is new there can get another id each time, so such ids are left out.
+ * Fields that the review doesn't show, such as hours to beat and scores, are left out too.
+ */
+function describeShown(result: MergedGames, own: Games): string {
+  const known = new Set(own.library.map(({ identityId }) => identityId));
+  const places = new Map(result.identities.map(({ id }, index) => [id, index]));
+  const { identities, library, newGames, knownGames, addedEntries, repeated, otherTitles, notImported, withoutNumber } = result;
+  return JSON.stringify([
+    identities.map(({ id, title, platform }) => [known.has(id) ? id : null, title, platform]),
+    library.map(({ id, identityId, status, memberId, price, currencyCode, playtimeForeverMin }) => [
+      id,
+      places.get(identityId),
+      status,
+      memberId,
+      price,
+      currencyCode,
+      playtimeForeverMin,
+    ]),
+    [newGames, knownGames, addedEntries, repeated, otherTitles, notImported, withoutNumber],
+  ]);
+}
+
+/** The rows whose status was not understood, and whose new game gets one from another row of the file. */
+function rowsWithStatusFromOther(
+  preview: PreviewBundle,
+  own: Games,
+  leftOut: ReadonlySet<string>,
+  useFileValues: boolean,
+): Set<string> {
+  // The merge doesn't tell which rows went into an entry, so let each leave a mark there. Nothing of this is saved.
+  const MARK = "row ";
+  const rowIds = new Set(preview.library.map(({ id }) => id));
+  const marked = { ...preview, library: preview.library.map((item) => ({ ...item, [MARK + item.id]: true })) };
+  const isUnknown = (id: string) => preview.merge.statusUnknown?.has(id) ?? false;
+  const found = new Set<string>();
+  for (const entry of mergePreview(marked, own, leftOut, useFileValues).library) {
+    // A new entry has the id of one of its rows.
+    if (!rowIds.has(entry.id)) continue;
+    const ids = Object.keys(entry).flatMap((key) => (key.startsWith(MARK) ? key.slice(MARK.length) : []));
+    if (!ids.every(isUnknown)) ids.filter(isUnknown).forEach((id) => found.add(id));
+  }
+  return found;
+}
+
+/** Why a row is not imported, and what helps. */
+const UNCLEAR: Record<UnclearReason, { why: string; help: string }> = {
+  numbers: {
+    why: "several games have this title, and the row has no Steam link.",
+    help: "A Steam link in the file tells games of one title apart.",
+  },
+  stores: {
+    why: "it is there for several stores, and the row names none.",
+    help: "A store in the file shows which entry is meant.",
+  },
+  copies: {
+    why: "you have it more than once, and the row fits more than one of them.",
+    help: "Delete the copy you don't need, or enter the \"Steam app ID\" of one in the game's editor and put a Steam link in the file.",
+  },
+};
+
+const countOf = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+function describeImported(rows: number, added: number): string {
+  const ready = `${rows === 1 ? "is" : "are"} ready for enrichment.`;
+  if (added === rows) return `${countOf(rows, "newly imported row")} ${ready}`;
+  const news = added ? `${countOf(added, "row")} ${added === 1 ? "was" : "were"} added.` : "Nothing new was added.";
+  return `${news} ${countOf(rows, "row")} ${ready}`;
+}
+
+function describeMerge({ newGames, knownGames, addedEntries }: MergedGames): string {
+  const news = `${newGames} ${newGames === 1 ? "game is" : "games are"} new`;
+  if (!knownGames) return `${news}.`;
+  const added = addedEntries
+    ? ` ${addedEntries} more ${addedEntries === 1 ? "entry is" : "entries are"} added to them, for another store or member.`
+    : "";
+  return `${news}, and you already have ${knownGames}.${added}`;
+}
+
+/** The rows that got the usual status because the file names none that is known. */
+function rowsWithoutStatus(rows: IncomingRow[], map: FieldMap, library: LibraryItem[]): Set<string> {
+  const text = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
+  // Rows without a title are left out of the library, and the others keep their order.
+  const titled = rows.filter((row) => extractTitle(text(row, map.title)));
+  return new Set(
+    library.filter((_item, index) => !normalizeStatus(text(titled[index] ?? {}, map.status))).map((item) => item.id),
+  );
+}
+
 function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
   if (!map.price || parseAmount(row[map.price]) == null) return false;
-  return !map.currencyCode || !normalizeCurrencyCode(row[map.currencyCode]);
+  return !readPriceCurrency(row, map);
+}
+
+/** True for "$5" or "20 TL", false for a bare number. */
+function hasMarkedPrice(row: IncomingRow, map: FieldMap): boolean {
+  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  return /[\p{L}\p{Sc}]/u.test(String(row[map.price]));
 }
 
 function guessFieldMap(rows: IncomingRow[]): FieldMap {
@@ -1206,7 +1646,8 @@ function guessFieldMap(rows: IncomingRow[]): FieldMap {
     // Leaves out "last played", and columns in minutes, which would be read as hours.
     playedHours: find(/^(?!.*(last|min|week)).*(hours.*play|play.*hours|play ?time|^hours?$)/),
     acquiredAt: find(/acquired/, /added/, /date/),
-    ocScore: find(/opencritic/, /critic/, /score/),
+    // Other scores, such as Metacritic's, are not OpenCritic's.
+    ocScore: find(/open ?critic/, /^oc[ _]?score/),
     ttbMedianMainH: find(/ttb/, /howlong/, /main/),
     services: find(/service/, /subscription/, /tag/),
   };

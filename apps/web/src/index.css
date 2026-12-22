@@ -38,6 +38,7 @@
   --color-on-primary: #ffffff;
   --color-danger: #b3261a;
   --shadow-elevated: none;
+  --shadow-edge: rgba(0, 0, 0, 0.12);
 }
 
 [data-theme="dark"] {
@@ -56,6 +57,7 @@
   --color-primary: #f2f2ef;
   --color-on-primary: #131415;
   --color-danger: #ff9b90;
+  --shadow-edge: rgba(0, 0, 0, 0.5);
 }
 
 :focus-visible {
@@ -477,6 +479,27 @@
 .library-table__head {
   background: var(--color-bg);
   box-shadow: 0 1px 0 var(--color-border);
+}
+
+/* Edit stays in sight while the other columns scroll sideways under it. The edge shows that they go on. */
+.library-table__edit {
+  position: sticky;
+  right: 0;
+  background: var(--color-surface);
+}
+/* The row of the open game is filled. */
+.bg-fill > .library-table__edit {
+  background: var(--color-fill);
+}
+/* Not a box-shadow: browsers draw none on the cells of a table with collapsed borders. */
+.library-table__edit::before {
+  content: "";
+  position: absolute;
+  inset: 0 100% 0 auto;
+  width: 8px;
+  border-right: 1px solid var(--color-border);
+  background: linear-gradient(to left, var(--shadow-edge), transparent);
+  pointer-events: none;
 }
 
 .modal {

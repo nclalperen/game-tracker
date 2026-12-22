@@ -1,16 +1,16 @@
-import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
-import { formatHours, formatMinutes, pricePerHour, type LibraryItem, type Status } from "@tracker/core";
-import { FinishPlan, loadPlans, useFinishPlan } from "@/ally/FinishPlan";
-import { pickGame, withPlans } from "@/ally/playNext";
+import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { formatHours, formatMinutes, pricePerHour, type LibraryItem, type PlayPick, type Status } from "@tracker/core";
+import { FinishPlan, useFinishPlan } from "@/ally/FinishPlan";
+import { loadPlayLibrary, pickGame, setGameStatus, withPlans, type LibraryGame, type PlayLibrary } from "@/ally/playNext";
 import { useAvailableMinutes } from "@/ally/TimePicker";
 import GameCover from "@/components/GameCover";
-import { db, type PlanRow, type SessionEntry } from "@/db";
+import { db, getPlanForIdentity, type PlanRow, type SessionEntry } from "@/db";
 import { useVendorFlag } from "@/state/vendorFlags";
 import { showToast } from "@/ui/dialogs";
 import Icon from "@/ui/Icon";
-import { pickBest, reloadLibrary, STATUSES } from "@/ui/library/rows";
+import { pickBest, reloadLibrary, STATUSES, useLibrary } from "@/ui/library/rows";
 import { inferStore, STORE_NAMES } from "@/ui/library/store";
-import { formatMoney } from "@/utils/currency";
+import { formatMoney, formatPaid } from "@/utils/currency";
 import RawgNotice from "./RawgNotice";
 import { About, Achievements, Media, News, Stores } from "./tabs";
 import type { GameDetailsData } from "./types";
@@ -19,6 +19,8 @@ import { invalidateGameDetails, markGameDetailsOpened, useGameDetails } from "./
 export { invalidateGameDetails, prefetchGameDetails, resetSteamUserIdCache } from "./useGameDetails";
 
 const SESSIONS_SHOWN = 3;
+
+type PlanSources = { identityId: string; library: PlayLibrary; plans: PlanRow[]; now: number };
 
 function formatDay(iso: string | null | undefined): string | null {
   const date = iso ? new Date(iso) : null;
@@ -87,7 +89,18 @@ function Header({ data, entry }: { data: GameDetailsData; entry: LibraryItem | n
   );
 }
 
-function Progress({ total, playedHours, source }: { total: number; playedHours: number; source: string | null }) {
+function Progress({
+  total,
+  playedHours,
+  planDone,
+  source,
+}: {
+  total: number;
+  playedHours: number;
+  /** Every sitting of the saved plan is ticked off. */
+  planDone: boolean;
+  source: string | null;
+}) {
   const left = total - playedHours;
   return (
     <section className="flex flex-col gap-2">
@@ -97,10 +110,12 @@ function Progress({ total, playedHours, source }: { total: number; playedHours: 
             ? `${formatHours(total)} to beat`
             : left > 0
               ? `${formatHours(left)} left`
-              : "Past the usual length"}
+              : planDone
+                ? "The whole plan is done"
+                : "Past the usual length"}
         </h3>
         <p className="text-sm text-muted">
-          {playedHours > 0 ? `${formatHours(playedHours)} of ${formatHours(total)} played` : source && source !== "TTB" ? `From ${source}` : null}
+          {playedHours > 0 ? `${formatHours(playedHours)} of ${formatHours(total)} played` : source === "Your own" ? source : source && `From ${source}`}
         </p>
       </div>
       <div className="progress !h-2 !rounded" aria-hidden="true">
@@ -130,10 +145,8 @@ function Facts({ data, entry, onEdit }: { data: GameDetailsData; entry: LibraryI
       {critic ? <Fact label={critic.source}>{critic.value}</Fact> : null}
       {price != null ? (
         <Fact label="You paid">
-          {price === 0 ? (
-            "Free"
-          ) : currency ? (
-            formatMoney(price, currency)
+          {price === 0 || currency ? (
+            formatPaid(price, currency)
           ) : (
             <span className="flex flex-col items-start text-[0.9375rem]">
               <span>{formatMoney(price)}</span>
@@ -241,15 +254,21 @@ export default function GameDetails({
   const { state, retry } = useGameDetails(identityId, { rawgEnabled, metacriticEnabled });
   const sessions = useSessions(identityId);
   const [minutes] = useAvailableMinutes();
-  const [plans, setPlans] = useState<PlanRow[] | null>(null);
+  const { rows } = useLibrary();
+  const [planning, setPlanning] = useState<PlanSources | null>(null);
 
+  // Read again whenever a game was edited, imported or deleted.
   useEffect(() => {
     let cancelled = false;
-    void loadPlans().then((rows) => !cancelled && setPlans(rows));
+    Promise.all([loadPlayLibrary(), getPlanForIdentity(identityId)])
+      .then(([library, saved]) => {
+        if (!cancelled) setPlanning({ identityId, library, plans: saved ? [saved] : [], now: Date.now() });
+      })
+      .catch((error) => console.error("Failed to load the finish plan", error));
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [identityId, rows]);
 
   useEffect(() => {
     if (state.status === "ready") markGameDetailsOpened(identityId);
@@ -263,30 +282,42 @@ export default function GameDetails({
     entry?.playtimeForeverMin ?? 0,
     sessions.reduce((sum, session) => sum + (session.durationMs ?? 0) / 60_000, 0),
   );
-  const finished = entry?.status === "Beaten" || entry?.status === "Abandoned";
-  // Rated the way Suggestions does it, so both pages plan the same time left.
-  const game = data && entry && !finished ? { id: entry.id, title: data.identity.title, item: entry } : null;
-  const pick = game
-    ? pickGame(
-        withPlans(
-          {
-            candidates: [{ id: game.id, status: game.item.status, hoursToBeat: total, playedMinutes }],
-            gameById: new Map([[game.id, game]]),
-          },
-          plans ?? [],
-        ),
-        identityId,
-        // Only the time left is used here, and that does not depend on the date.
-        { now: 0, sittingMinutes: minutes },
-      )
-    : null;
+
+  // Rated the way Suggestions does it, from the same copy, so both pages show the same plan.
+  const current = planning?.identityId === identityId ? planning : null;
+  const minutesToBeat = total ? total * 60 : null;
+  const pick = useMemo<PlayPick | null>(() => {
+    if (!current) return null;
+    const { library, plans, now } = current;
+    const found = pickGame(withPlans(library, plans), identityId, { now, sittingMinutes: minutes });
+    // The library doesn't know a length that came from RAWG.
+    const lengthUnknown = found?.signals.some((signal) => signal.reason.kind === "length-unknown");
+    return found && lengthUnknown && !plans.length && minutesToBeat && minutesToBeat > playedMinutes
+      ? { ...found, minutesLeft: minutesToBeat - playedMinutes }
+      : found;
+  }, [current, identityId, minutes, minutesToBeat, playedMinutes]);
+  const planned: LibraryGame | null = (pick && current?.library.gameById.get(pick.id)) || null;
+  const changePlans = useCallback(
+    (update: (plans: PlanRow[]) => PlanRow[]) =>
+      setPlanning((before) => (before?.identityId === identityId ? { ...before, plans: update(before.plans) } : before)),
+    [identityId],
+  );
   const plan = useFinishPlan({
     identityId,
+    title: planned?.title,
     pick,
     sittingMinutes: minutes,
-    plans: plans ?? [],
-    onChange: (update) => setPlans((rows) => update(rows ?? [])),
+    plans: current?.plans ?? [],
+    onChange: changePlans,
   });
+
+  // Ticked sittings count as played, unless they belong to another time through the game.
+  const { saved } = plan;
+  let countedMinutes = playedMinutes;
+  if (saved?.doneCount && minutesToBeat && playedMinutes < minutesToBeat && pick?.group !== "play-again") {
+    const open = saved.steps.reduce((sum, step) => (step.done ? sum : sum + step.minutes), 0);
+    countedMinutes = Math.max(playedMinutes, minutesToBeat - (pick?.minutesLeft ?? open));
+  }
 
   if (state.status === "error") {
     return (
@@ -308,9 +339,9 @@ export default function GameDetails({
   const steamPrice = data.steamPrice;
   // Playtime only shows that a game was played once, not that it is on this computer.
   const installed = Boolean(entry?.installed || entry?.installDir || entry?.installPath);
-  // Past its usual length a game has no time left to plan, unless a plan was already saved.
-  const canPlan =
-    Boolean(entry) && !finished && (plan.saved != null || (plan.preview.length > 0 && pick?.group !== "play-again"));
+  // Only a game that is still to be finished is offered a plan. A saved one is always shown.
+  const over = planned?.item.status === "Beaten" || planned?.item.status === "Abandoned" || pick?.group === "play-again";
+  const canPlan = saved != null || (plan.preview.length > 0 && !over);
 
   return (
     <div className="flex flex-col gap-6">
@@ -343,22 +374,41 @@ export default function GameDetails({
         </div>
       ) : null}
 
-      {total ? <Progress total={total} playedHours={playedMinutes / 60} source={data.ttb.sourceLabel} /> : null}
+      {total ? (
+        <Progress
+          total={total}
+          playedHours={countedMinutes / 60}
+          planDone={countedMinutes > playedMinutes && countedMinutes >= total * 60}
+          source={data.ttb.sourceLabel}
+        />
+      ) : null}
       <Facts data={data} entry={entry} onEdit={onEdit && entry ? () => onEdit(entry.id) : undefined} />
 
-      {canPlan && entry ? (
+      {canPlan && planned ? (
         <div className="flex flex-col gap-3">
           <FinishPlan
             key={identityId}
             plan={plan}
             lengthKnown={total != null}
-            onFinished={() => void changeStatus(entry, "Beaten").then(() => showToast("Marked as beaten."))}
+            finished={planned.item.status === "Beaten"}
+            onFinished={() =>
+              void setGameStatus(planned, "Beaten").then(() => {
+                invalidateGameDetails(identityId);
+                showToast("Marked as beaten.");
+                return reloadLibrary();
+              })
+            }
           />
-          {plans && !plan.saved ? (
-            <button type="button" className="btn-ghost self-start" onClick={() => void plan.save()}>
-              Use this plan
-            </button>
-          ) : null}
+          {saved ? null : (
+            <>
+              <p className="text-sm text-muted">
+                This counts on sittings of up to {formatMinutes(minutes)}, the time set on Suggestions.
+              </p>
+              <button type="button" className="btn-ghost self-start" onClick={() => void plan.save()}>
+                Use this plan
+              </button>
+            </>
+          )}
         </div>
       ) : null}
 
