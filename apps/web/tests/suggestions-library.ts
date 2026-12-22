@@ -39,9 +39,8 @@ export async function putRows(page: Page, rows: Rows) {
   }, rows);
 }
 
-/** Opens the app without its sample games. */
+/** Opens the app with its empty library. */
 export async function openEmptyApp(page: Page) {
-  await page.addInitScript(() => window.localStorage.setItem("seeded-v2", "1"));
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
   // The heading can appear before the app has created its database.

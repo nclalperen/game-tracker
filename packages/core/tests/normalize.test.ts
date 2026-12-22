@@ -7,8 +7,8 @@ describe("pricePerHour", () => {
     expect(pricePerHour(100, undefined)).toBeNull();
   });
 
-  it("computes rounded price/hour", () => {
+  it("computes price/hour to the cent", () => {
     expect(pricePerHour(200, 20)).toBe(10); // 200/20
-    expect(pricePerHour(299, 20)).toBe(15); // ~14.95 -> 15 rounded
+    expect(pricePerHour(299, 20)).toBe(14.95);
   });
 });

@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
+import { liveQuery } from "dexie";
+import { useLocation, useNavigate } from "react-router-dom";
 import {
   db,
   getReonboardingSnooze,
@@ -6,6 +8,8 @@ import {
   setReonboardingSnooze,
   type SessionEntry,
 } from "@/db";
+import StartPanel from "@/components/StartPanel";
+import { countSampleGames, removeSampleGames } from "@/utils/seed";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const REONBOARD_INTERVAL_MS = 7 * ONE_DAY_MS;
@@ -28,7 +32,67 @@ const INITIAL_STATE: ReOnboardingState = {
   identityTitle: null,
 };
 
-export default function ReOnboarding({ onStartPlan }: ReOnboardingProps) {
+type LibraryState = { games: number; samples: number };
+
+/**
+ * What the library page shows above the games: how to start when there are none,
+ * how to leave the sample games, and a recap after time away.
+ */
+export default function ReOnboarding(props: ReOnboardingProps) {
+  const [library, setLibrary] = useState<LibraryState | null>(null);
+  useOpenImportOnArrival();
+
+  useEffect(() => {
+    const subscription = liveQuery(async () => ({
+      games: await db.library.count(),
+      samples: await countSampleGames(),
+    })).subscribe({
+      next: setLibrary,
+      error: (error) => console.error("Could not count the library", error),
+    });
+    return () => subscription.unsubscribe();
+  }, []);
+
+  if (!library) return null;
+  if (library.games === 0) return <StartPanel />;
+  return (
+    <>
+      {library.samples > 0 ? <SampleNotice /> : null}
+      <WelcomeBack {...props} />
+    </>
+  );
+}
+
+/** Lets another page link here and have the import window open. */
+function useOpenImportOnArrival() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const requested = Boolean((location.state as { openImport?: boolean } | null)?.openImport);
+  useEffect(() => {
+    if (!requested) return;
+    // The library page starts listening after this component's effects have run.
+    const timer = window.setTimeout(() => {
+      window.dispatchEvent(new CustomEvent("gt:show-enrichment"));
+      navigate(".", { replace: true, state: null });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [requested, navigate]);
+}
+
+function SampleNotice() {
+  return (
+    <div className="card flex flex-wrap items-center justify-between gap-3">
+      <p className="text-sm">
+        <strong>You are looking at sample games.</strong> Remove them when you are ready to add your own.
+      </p>
+      <button type="button" className="btn" onClick={() => void removeSampleGames()}>
+        Remove sample games
+      </button>
+    </div>
+  );
+}
+
+function WelcomeBack({ onStartPlan }: ReOnboardingProps) {
   const [state, setState] = useState<ReOnboardingState>(INITIAL_STATE);
 
   useEffect(() => {

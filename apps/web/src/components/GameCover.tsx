@@ -2,131 +2,126 @@ import { useEffect, useMemo, useState } from "react";
 import type { Identity } from "@tracker/core";
 import { ensureRawgDetail } from "@/data/rawgCache";
 
-const coverStatusCache = new Map<string, "ok" | "fail">();
+/** Addresses that already failed, so a cover that scrolls back into view does not ask again. */
+const failedUrls = new Set<string>();
 
 type Size = "xs" | "sm" | "md" | "lg";
 
+const WIDTHS: Record<Size, string> = {
+  xs: "w-14",
+  sm: "w-16",
+  md: "w-20",
+  lg: "w-24",
+};
+
+/** Covers show unless the person turned them off in Settings. A missing setting means on. */
+export function areCoversEnabled(): boolean {
+  try {
+    return localStorage.getItem("covers_enabled") !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function coverUrls(appid?: number | null, igdbCoverId?: string | null, rawgImage?: string | null): string[] {
+  const urls: string[] = [];
+  if (appid) {
+    // Portrait library art (2:3) first, then the wide header as a backup.
+    urls.push(
+      `https://cdn.akamai.steamstatic.com/steam/apps/${appid}/library_600x900.jpg`,
+      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900.jpg`,
+      `https://cdn.akamai.steamstatic.com/steam/apps/${appid}/header.jpg`,
+      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/header.jpg`,
+      `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/capsule_616x353.jpg`,
+      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/capsule_616x353.jpg`,
+    );
+  }
+  if (rawgImage) urls.push(rawgImage);
+  if (igdbCoverId) urls.push(`https://images.igdb.com/igdb/image/upload/t_cover_big/${igdbCoverId}.jpg`);
+  return urls;
+}
+
 /**
- * Compact portrait cover component.
- * - Prefers Steam "library_600x900.jpg" (2:3 portrait) for appid
- * - Falls back to Steam header.jpg, then IGDB cover
- * - Respects Settings > Covers toggle (covers_enabled)
- * - Size presets default to a compact width so cards stay tidy
+ * Portrait (2:3) cover. Tries Steam, then RAWG artwork, then IGDB, and shows the
+ * game's title on a plain tile when there is no picture to show.
  */
 export default function GameCover({
   identity,
   className = "",
   alt = "",
-  size = "sm", // default a bit smaller
+  size = "sm",
 }: {
   identity?: Identity;
   className?: string;
   alt?: string;
   size?: Size;
 }) {
-  const coversEnabled =
-    typeof localStorage !== "undefined"
-      ? localStorage.getItem("covers_enabled") === "1"
-      : true;
-
-  // keep widths modest; card text stays readable
-  const width =
-    {
-      xs: "w-14",
-      sm: "w-16",
-      md: "w-20",
-      lg: "w-24",
-    }[size] || "w-16";
+  const enabled = areCoversEnabled();
+  const title = identity?.title ?? "";
+  const appid = identity?.appid;
+  const igdbCoverId = identity?.igdbCoverId;
 
   const [rawgImage, setRawgImage] = useState<string | null>(null);
-  const appid = (identity as any)?.appid as number | undefined;
-  const igdbCoverId = (identity as any)?.igdbCoverId as string | undefined;
+  const [failures, setFailures] = useState(0);
 
   useEffect(() => {
+    setRawgImage(null);
+    if (!enabled || !title || appid || igdbCoverId) return;
     let cancelled = false;
-
-    async function hydrateRawgCover() {
-      const title = identity?.title;
-      const shouldPrefetch = !appid && !igdbCoverId;
-      if (!title || !shouldPrefetch) return;
-      try {
-        const detail = await ensureRawgDetail(title);
-        if (!cancelled && detail?.backgroundImage) {
-          setRawgImage(detail.backgroundImage);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          console.warn("RAWG cover lookup failed", err);
-        }
-      }
-    }
-
-    void hydrateRawgCover();
-
+    ensureRawgDetail(title)
+      .then((detail) => {
+        if (!cancelled && detail?.backgroundImage) setRawgImage(detail.backgroundImage);
+      })
+      .catch(() => {
+        /* The title tile stays in place. */
+      });
     return () => {
       cancelled = true;
     };
-  }, [identity?.title, appid, igdbCoverId]);
+  }, [enabled, title, appid, igdbCoverId]);
 
-  // Cover precedence: Steam capsule -> IGDB cover -> RAWG artwork fallback.
-  const candidates = useMemo(() => {
-    const urls: string[] = [];
+  // Try again after the connection comes back.
+  useEffect(() => {
+    const retry = () => {
+      failedUrls.clear();
+      setFailures(0);
+    };
+    window.addEventListener("online", retry);
+    return () => window.removeEventListener("online", retry);
+  }, []);
 
-    if (appid) {
-      // Prefer Steam portrait library art (2:3),
-      // then fallback to wide header as a backup
-      urls.push(
-        `https://cdn.akamai.steamstatic.com/steam/apps/${appid}/library_600x900.jpg`,
-        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/library_600x900.jpg`,
-        `https://cdn.akamai.steamstatic.com/steam/apps/${appid}/header.jpg`,
-        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/header.jpg`,
-        `https://cdn.cloudflare.steamstatic.com/steam/apps/${appid}/capsule_616x353.jpg`,
-        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appid}/capsule_616x353.jpg`
-      );
-    }
-    if (rawgImage) {
-      urls.push(rawgImage);
-    }
-    if (igdbCoverId) {
-      urls.push(
-        `https://images.igdb.com/igdb/image/upload/t_cover_big/${igdbCoverId}.jpg`
-      );
-    }
-    return urls.filter((url) => coverStatusCache.get(url) !== "fail");
-  }, [appid, igdbCoverId, rawgImage]);
-
-  const [idx, setIdx] = useState(0);
-
-  const placeholder = (
-    <div
-      className={`relative ${width} aspect-[2/3] rounded bg-zinc-100 ${className}`}
-    />
+  const src = useMemo(
+    () => (enabled ? coverUrls(appid, igdbCoverId, rawgImage).find((url) => !failedUrls.has(url)) : undefined),
+    // `failures` is listed because failedUrls changes without React knowing.
+    [enabled, appid, igdbCoverId, rawgImage, failures],
   );
 
-  if (!coversEnabled) return placeholder;
-  if (candidates.length === 0) return placeholder;
+  const frame = `relative aspect-[2/3] overflow-hidden rounded ${WIDTHS[size]} ${className}`;
 
-  const src = candidates[Math.min(idx, candidates.length - 1)];
+  if (!src) {
+    return (
+      <div className={`${frame} flex items-end bg-zinc-600 p-2 text-white`} role="img" aria-label={`${title || "Game"}, no cover`}>
+        <span className="line-clamp-4 break-words text-xs font-semibold leading-tight" aria-hidden="true">
+          {title}
+        </span>
+      </div>
+    );
+  }
+
   return (
-    <div
-      className={`relative ${width} aspect-[2/3] rounded overflow-hidden ${className}`}
-      title={identity?.title || ""}
-    >
+    <div className={frame}>
       <img
         src={src}
-        alt={alt || identity?.title || "cover"}
+        alt={alt || `${title || "Game"} cover`}
         className="absolute inset-0 h-full w-full object-cover"
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
-        onError={() => setIdx((i) => i + 1)}
+        onError={() => {
+          failedUrls.add(src);
+          setFailures((count) => count + 1);
+        }}
       />
     </div>
   );
 }
-
-
-
-
-
-
-

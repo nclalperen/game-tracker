@@ -34,7 +34,8 @@ Thanks for your interest in contributing! This document explains how to set up t
 - `docs` — Release notes, roadmap, QA, release guide
 
 ### Security & Privacy
-- Don’t commit private API keys; use `.env.local` in the repository root
+- Don’t commit private API keys. Add your own in the app, in Settings, under Keys and data
+- For development only, `VITE_RAWG_KEY` in `.env.local` in the repository root works too. See `.env.example`
 - Respect third‑party API terms (RAWG/HLTB/Steam/OpenCritic/Metacritic)
 
 ### Reporting Issues

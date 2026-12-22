@@ -1,35 +1,18 @@
-import { normalizeTitle, readCSV } from "@tracker/core";
+import { normalizeTitle, parseCSVTable, type CsvTable } from "@tracker/core";
 import { mcKey } from "@/data/metacriticIndex";
 import { isPerfLoggingEnabled } from "@/db";
-
-type CsvDelimiter = "," | ";";
-type CsvQuote = '"' | "'";
-type CsvRecordDelimiter = "\n" | "\r\n" | "auto";
-
-type SniffResult = {
-  delimiter: CsvDelimiter;
-  hasBOM: boolean;
-  quote: CsvQuote | "auto";
-  recordDelimiter: CsvRecordDelimiter;
-};
-
-type SmartCsvResult = {
-  headers: string[];
-  rows: Record<string, string>[];
-  sniff: SniffResult;
-};
 
 type WorkerPayloadMap = {
   normalizeTitle: { input: string };
   mcKey: { title: string; platform?: string | null; url?: string | null };
-  smartCsvParse: { text: string; lowerCaseHeaders?: boolean; limit?: number; trim?: boolean };
+  parseCsv: { text: string };
   fuzzyScore: { source: string; target: string };
 };
 
 type WorkerResultMap = {
   normalizeTitle: string;
   mcKey: string;
-  smartCsvParse: SmartCsvResult;
+  parseCsv: CsvTable;
   fuzzyScore: number;
 };
 
@@ -129,29 +112,12 @@ export async function computeMcKeyAsync(
   }
 }
 
-export async function parseCsvWithWorker(
-  text: string,
-  options: { lowerCaseHeaders?: boolean; limit?: number; trim?: boolean } = {},
-): Promise<SmartCsvResult> {
-  if (!text) {
-    return { headers: [], rows: [], sniff: { delimiter: ",", hasBOM: false, quote: "auto", recordDelimiter: "auto" } };
-  }
+export async function parseCsvWithWorker(text: string): Promise<CsvTable> {
   try {
-    return await runWorker("smartCsvParse", {
-      text,
-      lowerCaseHeaders: options.lowerCaseHeaders,
-      limit: options.limit,
-      trim: options.trim,
-    });
+    return await runWorker("parseCsv", { text });
   } catch (error) {
-    console.warn("[worker] smartCsvParse failed, falling back to main thread parser", error);
-    const rows = readCSV(text) as Record<string, string>[];
-    const headers = rows.length ? Object.keys(rows[0]) : [];
-    return {
-      headers,
-      rows,
-      sniff: { delimiter: ",", hasBOM: false, quote: "auto", recordDelimiter: "auto" },
-    };
+    console.warn("[worker] parseCsv failed, falling back to main thread parser", error);
+    return parseCSVTable(text);
   }
 }
 
@@ -212,5 +178,3 @@ export function terminateNormalizeWorker() {
   }
   pending.clear();
 }
-
-export type { SmartCsvResult, SniffResult };

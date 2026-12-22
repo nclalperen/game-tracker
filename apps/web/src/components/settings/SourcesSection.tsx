@@ -1,0 +1,248 @@
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { db } from "@/db";
+import { lookupLocalHLTB } from "@/data/localDatasets";
+import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
+import { useKeyStatuses } from "@/state/apiKeys";
+import { useEnrichmentRunner } from "@/state/enrichmentRunner";
+import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
+import { getOwnPlayTime } from "@/utils/playTime";
+import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
+
+const PRICE_FALLBACK_REGIONS = ["us", "gb", "eu", "de", "fr", "tr", "jp", "au"];
+
+function useLocalFlag(key: string) {
+  const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === "1");
+  const update = (next: boolean) => {
+    setEnabled(next);
+    localStorage.setItem(key, next ? "1" : "0");
+  };
+  return [enabled, update] as const;
+}
+
+type Progress = (done: number, total: number) => void;
+
+async function updatePlayTimes(onProgress: Progress): Promise<number> {
+  const rows = await db.library.toArray();
+  let updated = 0;
+  for (const [index, row] of rows.entries()) {
+    onProgress(index + 1, rows.length);
+    try {
+      const identity = await db.identities.get(row.identityId);
+      if (!identity?.title || (await getOwnPlayTime(identity)) != null) continue;
+      const hours = await lookupLocalHLTB(identity.title, identity.platform ?? undefined);
+      if (hours == null) continue;
+      await db.library.update(row.id, { ttbMedianMainH: hours });
+      await db.identities.update(row.identityId, { ttbSource: "hltb-local", ttbMedianMainH: hours });
+      updated++;
+    } catch (error) {
+      console.error("Play time update failed for", row.identityId, error);
+    }
+  }
+  return updated;
+}
+
+async function findSteamPrice(appid: number, region: string) {
+  for (const candidate of [region, ...PRICE_FALLBACK_REGIONS.filter((code) => code !== region)]) {
+    const result = await fetchSteamPrice(appid, candidate).catch(() => null);
+    if (result) return result;
+  }
+  return null;
+}
+
+async function updatePrices(onProgress: Progress): Promise<number> {
+  const region = (localStorage.getItem("steam_cc") || "us").toLowerCase();
+  const rows = await db.library.toArray();
+  let updated = 0;
+  for (const [index, row] of rows.entries()) {
+    onProgress(index + 1, rows.length);
+    const identity = await db.identities.get(row.identityId);
+    if (!identity?.appid) continue;
+    const result = await findSteamPrice(identity.appid, region);
+    if (!result) continue;
+    await db.library.update(row.id, { price: result.price, currencyCode: result.currency });
+    updated++;
+  }
+  return updated;
+}
+
+async function updateCriticScores(onProgress: Progress): Promise<number> {
+  const rows = await db.library.toArray();
+  let updated = 0;
+  let lastError: unknown = null;
+  for (const [index, row] of rows.entries()) {
+    onProgress(index + 1, rows.length);
+    try {
+      const identity = await db.identities.get(row.identityId);
+      if (!identity?.title) continue;
+      const score = await fetchOpenCriticScore(identity.title);
+      if (score == null) continue;
+      await db.library.update(row.id, { ocScore: score });
+      updated++;
+    } catch (error) {
+      console.error("OpenCritic update failed for", row.id, error);
+      lastError = error;
+    }
+  }
+  if (lastError && !updated) throw new Error("OpenCritic could not be reached. Check your key and connection.");
+  return updated;
+}
+
+function SourcesCard({ openCritic, setOpenCritic }: { openCritic: boolean; setOpenCritic: (on: boolean) => void }) {
+  const { statuses } = useKeyStatuses();
+  const [changing, setChanging] = useState<VendorKey | null>(null);
+  const flags: Record<VendorKey, boolean> = {
+    rawg: useVendorFlag("rawg"),
+    hltb: useVendorFlag("hltb"),
+    metacritic: useVendorFlag("metacritic"),
+  };
+
+  const toggle = async (key: VendorKey, value: boolean) => {
+    setChanging(key);
+    try {
+      await setVendorFlag(key, value);
+    } finally {
+      setChanging(null);
+    }
+  };
+
+  const keyNote = (name: "rawg" | "opencritic") =>
+    statuses && !statuses[name].set ? (
+      <>
+        {" "}
+        Needs a key. <Link className="underline" to="#keys">Add it in Keys and data</Link>.
+      </>
+    ) : null;
+
+  return (
+    <SettingsCard title="Where game info comes from" description="Turn off any source you don't want the app to contact.">
+      <CheckRow
+        label="RAWG"
+        description={<>Covers, screenshots, and scores when others have none.{keyNote("rawg")}</>}
+        checked={flags.rawg}
+        disabled={changing === "rawg"}
+        onChange={(on) => toggle("rawg", on)}
+      />
+      <CheckRow
+        label="HowLongToBeat"
+        description="How long games take to finish, from a list built into the app. The desktop app also tries the website, which may refuse."
+        checked={flags.hltb}
+        disabled={changing === "hltb"}
+        onChange={(on) => toggle("hltb", on)}
+      />
+      <CheckRow
+        label="Metacritic"
+        description="Critic scores from a list built into the app."
+        checked={flags.metacritic}
+        disabled={changing === "metacritic"}
+        onChange={(on) => toggle("metacritic", on)}
+      />
+      <CheckRow
+        label="OpenCritic"
+        description={isTauri ? <>Live critic scores.{keyNote("opencritic")}</> : "Live critic scores. Desktop app only."}
+        checked={openCritic}
+        disabled={!isTauri}
+        onChange={setOpenCritic}
+      />
+    </SettingsCard>
+  );
+}
+
+function UpdateAllCard({ openCritic }: { openCritic: boolean }) {
+  const hltb = useVendorFlag("hltb");
+  const [progress, setProgress] = useState<string | null>(null);
+  const { status, busy, run } = useTask();
+
+  const start = (what: string, task: (onProgress: Progress) => Promise<number>) =>
+    run(`Updating ${what}...`, async () => {
+      try {
+        const updated = await task((done, total) => setProgress(`Updating ${what}: ${done} of ${total}`));
+        return `Finished. Updated ${what} for ${updated} ${updated === 1 ? "game" : "games"}.`;
+      } finally {
+        setProgress(null);
+      }
+    });
+
+  return (
+    <SettingsCard title="Update every game" description="Looks up each game in your library again. A big library takes a while.">
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="btn-ghost disabled:opacity-50"
+          disabled={busy || !hltb}
+          onClick={() => start("play times", updatePlayTimes)}
+        >
+          Update play times
+        </button>
+        <button
+          type="button"
+          className="btn-ghost disabled:opacity-50"
+          disabled={busy || !isTauri}
+          onClick={() => start("prices", updatePrices)}
+        >
+          Update Steam prices
+        </button>
+        <button
+          type="button"
+          className="btn-ghost disabled:opacity-50"
+          disabled={busy || !isTauri || !openCritic}
+          onClick={() => start("critic scores", updateCriticScores)}
+        >
+          Update critic scores
+        </button>
+      </div>
+      {!isTauri ? <p className="text-sm text-zinc-600">Prices and critic scores need the desktop app.</p> : null}
+      <StatusLine status={busy && progress ? { tone: "busy", text: progress } : status} />
+    </SettingsCard>
+  );
+}
+
+function ImportLookupCard() {
+  const { snapshot, resume, halt } = useEnrichmentRunner();
+  if (!snapshot.sessionId) return null;
+  const state = snapshot.halted ? "Stopped" : snapshot.paused ? "Paused" : "Running";
+
+  return (
+    <SettingsCard
+      title="Looking up imported games"
+      description={`${state}: ${snapshot.completedCount} of ${snapshot.totalRows} done.`}
+    >
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          className="btn disabled:opacity-50"
+          disabled={!snapshot.paused}
+          onClick={() => {
+            resume();
+            window.dispatchEvent(new CustomEvent("gt:show-enrichment"));
+          }}
+        >
+          Resume
+        </button>
+        <button
+          type="button"
+          className="btn-ghost disabled:opacity-50"
+          disabled={snapshot.halted}
+          onClick={() => {
+            halt();
+            window.dispatchEvent(new CustomEvent("gt:hide-enrichment"));
+          }}
+        >
+          Stop for now
+        </button>
+      </div>
+      {snapshot.message ? <p className="text-sm text-zinc-600">{snapshot.message}</p> : null}
+    </SettingsCard>
+  );
+}
+
+export default function SourcesSection() {
+  const [openCritic, setOpenCritic] = useLocalFlag("oc_enabled");
+  return (
+    <>
+      <SourcesCard openCritic={openCritic} setOpenCritic={setOpenCritic} />
+      <ImportLookupCard />
+      <UpdateAllCard openCritic={openCritic} />
+    </>
+  );
+}

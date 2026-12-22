@@ -1,9 +1,6 @@
-﻿let isTauri = false;
-try {
-  isTauri = typeof (window as any).__TAURI__ !== "undefined";
-} catch {}
+﻿import { isTauri } from "@/desktop/bridge";
 
-export { isTauri }; // optional helper
+export { isTauri };
 
 export async function fetchSteamOwnedGames(steamId64: string, apiKey?: string) {
   if (isTauri) {

@@ -26,7 +26,15 @@ export type LibraryItem = {
   accountId?: string;
   memberId?: string;
   status: Status;
+  /** Amount paid, in the currency named by `currencyCode`. */
+  price?: number;
+  /**
+   * Old name of `price`, from when every price was in lira. The database keeps
+   * the two equal, so either can be read or written.
+   * @deprecated Use `price` together with `currencyCode`.
+   */
   priceTRY?: number;
+  /** ISO 4217 code. Left out when the currency is not known. */
   currencyCode?: string;
   acquiredAt?: string;
   services?: string[];

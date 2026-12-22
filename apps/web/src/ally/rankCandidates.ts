@@ -7,7 +7,7 @@ import {
   type DealReason,
   type PlayCandidate,
 } from "@tracker/core";
-import { formatCurrencySymbol } from "@/utils/currency";
+import { formatMoney } from "@/utils/currency";
 import type { AICandidate } from "./aiClient";
 
 export type CandidateRanking = {
@@ -49,7 +49,7 @@ function describeDeal(reasons: DealReason[]): string {
       case "discount":
         return `${Math.round(reason.percent)}% off`;
       case "price-per-hour":
-        return `${formatCurrencySymbol(reason.currency) ?? ""} ${reason.amount.toFixed(2)} per hour of play`.trim();
+        return `${formatMoney(reason.amount, reason.currency)} per hour of play`;
       case "critic-score":
         return `critic score ${Math.round(reason.score)}`;
       case "sale-ends":
