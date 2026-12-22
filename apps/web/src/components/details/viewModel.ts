@@ -31,6 +31,19 @@ function pickFirstNumber(values: Array<number | null | undefined>): number | nul
   return null;
 }
 
+/**
+ * Names where the hours to beat come from. Lookups always leave a source, so without one they are the
+ * person's own. Only the sample games bring hours that are neither, and those get no name.
+ */
+function describeTtbSource(identityId: string, source: Identity["ttbSource"] | null): string | null {
+  if (!source && identityId.startsWith("sample-")) return null;
+  if (!source || source === "manual") return "Your own";
+  if (source === "rawg") return "RAWG";
+  // "html" is a time read from the HowLongToBeat page.
+  if (source === "html" || source.startsWith("hltb")) return "HLTB";
+  return source.toUpperCase();
+}
+
 export type DetailsSources = {
   identity: Identity;
   libraryItems: LibraryItem[];
@@ -86,7 +99,6 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
   ];
 
   const identityTtb = identity.ttbMedianMainH ?? null;
-  const identityTtbSource = identity.ttbSource ?? null;
   const libraryTtb = pickFirstNumber(libraryItems.map((item) => item.ttbMedianMainH ?? null));
   const rawgTtb = flags.rawgEnabled ? rawg?.playtimeHours ?? null : null;
 
@@ -95,18 +107,10 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
 
   if (identityTtb != null) {
     ttbValue = identityTtb;
-    if (identityTtbSource && identityTtbSource.toLowerCase().includes("rawg")) {
-      ttbSourceLabel = "RAWG";
-    } else if (identityTtbSource && identityTtbSource.toLowerCase().includes("hltb")) {
-      ttbSourceLabel = "HLTB";
-    } else if (identityTtbSource) {
-      ttbSourceLabel = identityTtbSource.toUpperCase();
-    } else {
-      ttbSourceLabel = "TTB";
-    }
+    ttbSourceLabel = describeTtbSource(identity.id, identity.ttbSource ?? null);
   } else if (libraryTtb != null) {
     ttbValue = libraryTtb;
-    ttbSourceLabel = "HLTB";
+    ttbSourceLabel = describeTtbSource(identity.id, null);
   } else if (rawgTtb != null) {
     ttbValue = rawgTtb;
     ttbSourceLabel = "RAWG";
