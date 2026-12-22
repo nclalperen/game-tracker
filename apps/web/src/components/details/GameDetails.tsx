@@ -102,6 +102,7 @@ function Progress({
   source: string | null;
 }) {
   const left = total - playedHours;
+  const sourceText = source === "Your own" ? source : source && `From ${source}`;
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
@@ -115,12 +116,17 @@ function Progress({
                 : "Past the usual length"}
         </h3>
         <p className="text-sm text-muted">
-          {playedHours > 0 ? `${formatHours(playedHours)} of ${formatHours(total)} played` : source === "Your own" ? source : source && `From ${source}`}
+          {playedHours > 0 ? `${formatHours(playedHours)} of ${formatHours(total)} played` : sourceText}
         </p>
       </div>
       <div className="progress !h-2 !rounded" aria-hidden="true">
         <div style={{ width: `${Math.min(100, (playedHours / total) * 100)}%` }} />
       </div>
+      {playedHours > 0 && sourceText ? (
+        <p className="text-[0.8125rem] text-muted">
+          Hours to beat: {sourceText}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -277,25 +283,28 @@ export default function GameDetails({
   const data = state.status === "ready" ? state.data : null;
   const entry = data?.libraryItems.length ? pickBest(data.libraryItems) : null;
   const total = data?.ttb.value ?? null;
-  const playedMinutes = Math.max(
-    data?.steamOwned?.playtimeForeverMin ?? 0,
-    entry?.playtimeForeverMin ?? 0,
-    sessions.reduce((sum, session) => sum + (session.durationMs ?? 0) / 60_000, 0),
-  );
 
-  // Rated the way Suggestions does it, from the same copy, so both pages show the same plan.
+  // Rated the way Suggestions does it, from the same copy, so both pages show the same plan and hours.
   const current = planning?.identityId === identityId ? planning : null;
   const minutesToBeat = total ? total * 60 : null;
-  const pick = useMemo<PlayPick | null>(() => {
-    if (!current) return null;
+  const { pick, playedMinutes } = useMemo<{ pick: PlayPick | null; playedMinutes: number }>(() => {
+    if (!current) return { pick: null, playedMinutes: 0 };
     const { library, plans, now } = current;
     const found = pickGame(withPlans(library, plans), identityId, { now, sittingMinutes: minutes });
+    // The ranking takes one person's copies together, with the longest play time among them.
+    const owner = library.candidates.find((copy) => copy.id === found?.id)?.gameId;
+    const playedMinutes = Math.max(
+      0,
+      ...library.candidates.filter((copy) => copy.gameId === owner).map((copy) => copy.playedMinutes ?? 0),
+    );
     // The library doesn't know a length that came from RAWG.
     const lengthUnknown = found?.signals.some((signal) => signal.reason.kind === "length-unknown");
-    return found && lengthUnknown && !plans.length && minutesToBeat && minutesToBeat > playedMinutes
-      ? { ...found, minutesLeft: minutesToBeat - playedMinutes }
-      : found;
-  }, [current, identityId, minutes, minutesToBeat, playedMinutes]);
+    const pick =
+      found && lengthUnknown && !plans.length && minutesToBeat && minutesToBeat > playedMinutes
+        ? { ...found, minutesLeft: minutesToBeat - playedMinutes }
+        : found;
+    return { pick, playedMinutes };
+  }, [current, identityId, minutes, minutesToBeat]);
   const planned: LibraryGame | null = (pick && current?.library.gameById.get(pick.id)) || null;
   const changePlans = useCallback(
     (update: (plans: PlanRow[]) => PlanRow[]) =>
@@ -374,7 +383,7 @@ export default function GameDetails({
         </div>
       ) : null}
 
-      {total ? (
+      {total && current ? (
         <Progress
           total={total}
           playedHours={countedMinutes / 60}

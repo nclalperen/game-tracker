@@ -223,6 +223,53 @@ test("beside an abandoned copy, the Library plans the copy Suggestions plans", a
   await expect(plan(page)).toContainText("0 of 10 sittings done");
 });
 
+// Two people's copies of a 10 h game, played for a different time.
+for (const [name, one, two, hoursLeft] of [
+  ["both playing, 1 h and 4 h", { status: "Playing", playedMinutes: 60 }, { status: "Playing", playedMinutes: 240 }, 6],
+  ["playing 0 h, backlog 5 h", { status: "Playing", playedMinutes: 0 }, { status: "Backlog", playedMinutes: 300 }, 5],
+  ["backlog 0 h, owned 5 h", { status: "Backlog", playedMinutes: 0 }, { status: "Owned", playedMinutes: 300 }, 5],
+  ["owned 1 h, backlog 0 h", { status: "Owned", playedMinutes: 60 }, { status: "Backlog", playedMinutes: 0 }, 9],
+  ["both backlog, 1 h and 5 h", { status: "Backlog", playedMinutes: 60 }, { status: "Backlog", playedMinutes: 300 }, 5],
+] as const) {
+  test(`two copies, ${name}: the details show the same hours as the plan and Suggestions`, async ({ page }) => {
+    await openSuggestions(page, shared("two", "Two Copies", 10, one, two));
+    const topPick = page.getByRole("region", { name: "Top pick" });
+    await expect(topPick).toContainText(`about ${hoursLeft} h left`);
+    await expect(plan(page)).toContainText(`${hoursLeft} sittings to finish`);
+
+    const planner = await openPlanner(page, "Two Copies");
+    await expect(planner).toContainText(`${hoursLeft} sittings to finish`);
+    await hoursLine(page, "Two Copies", `${hoursLeft} h left`);
+    await expect(details(page, "Two Copies")).toContainText(`${10 - hoursLeft} h of 10 h played`);
+
+    await details(page, "Two Copies").getByRole("button", { name: "Use this plan" }).click();
+    await planner.getByLabel("Sitting 1").check();
+    await expect(planner).toContainText(`1 of ${hoursLeft} sittings done`);
+    await hoursLine(page, "Two Copies", `${hoursLeft - 1} h left`);
+    await page.goto("/suggestions");
+    await expect(topPick).toContainText(`about ${hoursLeft - 1} h left`);
+    await expect(plan(page)).toContainText(`1 of ${hoursLeft} sittings done`);
+  });
+}
+
+test("play time that only Steam's own table has counts neither in the details nor in the plan", async ({ page }) => {
+  const steamid = "76561190000000001";
+  await openSuggestions(page, [{ ...INSIDE, hoursToBeat: 10 }], {
+    identities: [{ id: "id-in", title: "Inside", platform: "PC", ttbMedianMainH: 10, appid: 77 }],
+    settings: [{ key: "steam.myId", value: steamid }],
+    steamOwned: [
+      { steamid, appid: 77, name: "Inside", playtimeForeverMin: 300, hasVisibleStats: false, lastFetchedISO: new Date().toISOString() },
+    ],
+  });
+  await expect(plan(page)).toContainText("10 sittings to finish");
+  const planner = await openPlanner(page, "Inside");
+  await expect(planner).toContainText("10 sittings to finish");
+  await hoursLine(page, "Inside", "10 h to beat");
+  await details(page, "Inside").getByRole("button", { name: "Use this plan" }).click();
+  await planner.getByLabel("Sitting 1").check();
+  await hoursLine(page, "Inside", "9 h left");
+});
+
 test("beside a beaten copy, a game played past its length has no plan in either place", async ({ page }) => {
   await openSuggestions(page, PAST_ITS_LENGTH);
   await expectLongPlayedUnplanned(page);

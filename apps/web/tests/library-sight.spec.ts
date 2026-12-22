@@ -140,6 +140,36 @@ test("hours from a spreadsheet are your own, looked-up hours say HLTB", async ({
   await source("From my sheet", "14 h", "Your own");
 });
 
+test("a played game still says where its hours to beat come from", async ({ page }) => {
+  const played = { status: "Playing", playtimeForeverMin: 120 };
+  await openGames(page, [
+    { title: "Own", game: { ttbMedianMainH: 14 }, entry: played },
+    { title: "Looked up", game: { ttbMedianMainH: 9, ttbSource: "html" }, entry: played },
+    { title: "Ticked", game: { ttbMedianMainH: 5, ttbSource: "rawg" } },
+    { title: "sample-game", game: { ttbMedianMainH: 5 }, entry: played },
+  ]);
+  const label = (title: string) => details(page, title).getByText(/^Hours to beat: /);
+  await open(page, "Own");
+  await expect(details(page, "Own").getByRole("heading", { name: "12 h left" })).toBeVisible();
+  await expect(label("Own")).toHaveText("Hours to beat: Your own");
+  await open(page, "Looked up");
+  await expect(details(page, "Looked up").getByRole("heading", { name: "7 h left" })).toBeVisible();
+  await expect(label("Looked up")).toHaveText("Hours to beat: From HLTB");
+
+  await open(page, "Ticked");
+  await expect(details(page, "Ticked").getByText("From RAWG", { exact: true })).toBeVisible();
+  await expect(label("Ticked")).toHaveCount(0);
+  await details(page, "Ticked").getByRole("button", { name: "Use this plan" }).click();
+  await details(page, "Ticked").getByLabel("Sitting 1").check();
+  await expect(details(page, "Ticked").getByRole("heading", { name: "4 h left" })).toBeVisible();
+  await expect(label("Ticked")).toHaveText("Hours to beat: From RAWG");
+
+  // The hours of sample games are nobody's.
+  await open(page, "sample-game");
+  await expect(details(page, "sample-game").getByRole("heading", { name: "3 h left" })).toBeVisible();
+  await expect(label("sample-game")).toHaveCount(0);
+});
+
 test("a price of 0 costs nothing per hour, whatever Steam asks today", async ({ page }) => {
   await openGames(page, [{ title: "Gift", game: { appid: 500, ttbMedianMainH: 10 }, entry: { price: 0 } }]);
   await page.evaluate(async () => {
