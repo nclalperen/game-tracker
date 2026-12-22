@@ -908,6 +908,7 @@ test("the review lists each status and currency word once, unknown ones first", 
   await menu(page, 'Status "On hold"').selectOption("Abandoned");
   await menu(page, 'Currency "kr"').selectOption("No currency");
   await menu(page, 'Status "Beaten"').selectOption("Not sure");
+  await expect(listed(page, "Words in the file").filter({ hasText: 'Status "Beaten"' })).toContainText("2 rows, new games get Backlog.");
   expect((await wordLines(page)).slice(0, 5)).toEqual([
     'Status "On hold": 3 rows. [Abandoned]',
     'Currency "kr", as in "5 kr": 2 prices. [No currency]',
@@ -1013,6 +1014,7 @@ test("a price set to no currency stays without one, also with a currency chosen 
   await chooseFile(page, "Title,Price,Currency\nA,5 kr,\nB,6 kr,TRY\nC,€7,\nD,8,");
   await page.getByLabel("Prices with no currency of their own are in").selectOption("TRY");
   await next(page);
+  await expect(listed(page, "Words in the file")).toHaveCount(2);
   expect(await wordLines(page)).toEqual([
     'Currency "kr", as in "5 kr": 2 prices, taken as TRY. [Not sure]',
     'Currency "€", as in "€7": 1 price. [Euro (EUR)]',
@@ -1046,6 +1048,7 @@ test("picks stay until there is another file, and the menu keeps the focus", asy
   await menu(page, 'Currency "kr"').selectOption("SEK");
   await expect(hold).toBeFocused();
   expect(await page.evaluate(() => (window as unknown as { __reading: number }).__reading)).toBe(0);
+  await expect(listed(page, "Words in the file").filter({ hasText: 'Currency "kr"' })).toContainText("1 price.");
   const picked = await wordLines(page);
   const isKept = async () => {
     await expect(listed(page, "Words in the file")).toHaveCount(picked.length);
@@ -1064,6 +1067,7 @@ test("picks stay until there is another file, and the menu keeps the focus", asy
   await back(page);
   await picker(page, "Status").selectOption("Other status");
   await next(page);
+  await expect(menu(page, 'Status "Paused"')).toBeVisible();
   expect((await wordLines(page)).filter((line) => line.startsWith("Status"))).toEqual([
     'Status "Paused": 1 row, new games get Backlog. [Not sure]',
     'Status "On hold": 1 row. [Abandoned]',
@@ -1114,6 +1118,7 @@ test("a pick for a currency counts for the free games with that word too", async
   };
   for (const useFile of [false, true]) {
     const picked = await run(file("USD", "XYZ"), useFile, async () => {
+      await expect(listed(page, "Words in the file")).toHaveCount(2);
       expect(await wordLines(page)).toEqual([
         'Currency "XYZ": 2 prices, kept without a currency. [Not sure]',
         'Currency "USD": 6 prices. [US Dollar (USD)]',
