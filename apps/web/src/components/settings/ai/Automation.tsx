@@ -5,312 +5,149 @@ import {
   type AllyAutomationSettings,
   type AllyLogRow,
 } from "@/db";
-import { ALLY_LABEL, formatIso, IDLE, loadAllyLog, loadAllyRunbook, type StepState } from "./shared";
+import { CheckRow, StatusLine, useTask } from "../ui";
 
 const AllyDigestCard = lazy(() => import("@/components/AllyDigest"));
 
-/** The daily digest, the nightly export loop, and the log both write to. */
+/** The daily digest, when the daily jobs run, and the log they write to. */
 export default function Automation() {
-  const [automationSettings, setAutomationSettings] = useState<AllyAutomationSettings | null>(null);
-  const [automationLoaded, setAutomationLoaded] = useState(false);
-  const [automationSaving, setAutomationSaving] = useState(false);
-  const [automationRunState, setAutomationRunState] = useState<StepState>(IDLE);
-  const [allyLogs, setAllyLogs] = useState<AllyLogRow[]>([]);
-  const [logsLoaded, setLogsLoaded] = useState(false);
-  const [logsError, setLogsError] = useState<string | null>(null);
-  const [logsExpanded, setLogsExpanded] = useState(false);
+  const [settings, setSettings] = useState<AllyAutomationSettings | null>(null);
+  const [logs, setLogs] = useState<AllyLogRow[]>([]);
+  const { status, busy, run } = useTask();
 
   const refreshLogs = useCallback(async () => {
-    setLogsLoaded(false);
-    try {
-      const { getLogs } = await loadAllyLog();
-      setAllyLogs(await getLogs(200));
-      setLogsError(null);
-    } catch (err) {
-      setLogsError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLogsLoaded(true);
-    }
+    const { getLogs } = await import("@/ally/log");
+    setLogs(await getLogs(200));
   }, []);
 
   useEffect(() => {
-    getAutomationSettings()
-      .then(setAutomationSettings)
-      .catch((err) => console.warn("Failed to load automation settings:", err))
-      .finally(() => setAutomationLoaded(true));
-    void refreshLogs();
-  }, [refreshLogs]);
-
-  const updateAutomation = useCallback(
-    async (patch: Partial<AllyAutomationSettings>) => {
-      try {
-        setAutomationSaving(true);
-        const updated = await saveAutomationSettings(patch);
-        setAutomationSettings(updated);
-      } catch (err) {
-        console.warn("Failed to update automation settings:", err);
-      } finally {
-        setAutomationSaving(false);
-      }
-    },
-    [],
-  );
-
-  const handleAutomationRun = useCallback(async () => {
-    try {
-      setAutomationRunState({ status: "pending" });
-      const { runExportEmbedStart } = await loadAllyRunbook();
-      await runExportEmbedStart(ALLY_LABEL);
-      const stamp = new Date().toISOString();
-      await updateAutomation({
-        lastExportISO: stamp,
-        lastEmbedISO: stamp,
-        lastStartISO: stamp,
-      });
-      setAutomationRunState({ status: "success", message: "Export->Embed->Start completed." });
+    void run("Loading...", async () => {
+      setSettings(await getAutomationSettings());
       await refreshLogs();
-    } catch (err) {
-      setAutomationRunState({
-        status: "error",
-        message: "Automation run failed.",
-        error: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }, [refreshLogs, updateAutomation]);
+      return null;
+    });
+  }, [refreshLogs, run]);
 
-  const handleAutomationUpdated = useCallback(
-    async (settings: AllyAutomationSettings) => {
-      setAutomationSettings(settings);
-      await refreshLogs();
-    },
-    [refreshLogs],
-  );
+  const update = (patch: Partial<AllyAutomationSettings>) =>
+    run("Saving...", async () => {
+      setSettings(await saveAutomationSettings(patch));
+      return null;
+    });
 
-  const handleClearLogs = useCallback(async () => {
-    const { clearAllyLogs } = await loadAllyLog();
-    await clearAllyLogs();
-    setAllyLogs([]);
-    setLogsLoaded(true);
-    setLogsError(null);
-  }, []);
+  const clearLogs = () =>
+    run("Clearing...", async () => {
+      const { clearAllyLogs } = await import("@/ally/log");
+      await clearAllyLogs();
+      setLogs([]);
+      return null;
+    });
+
+  const digestOff = !settings?.enabled || !settings.digestEnabled;
 
   return (
     <>
       <Suspense fallback={<p className="text-sm text-zinc-600">Loading the digest...</p>}>
-        <AllyDigestCard onUpdate={handleAutomationUpdated} />
+        <AllyDigestCard
+          onUpdate={(next) => {
+            setSettings(next);
+            void refreshLogs();
+          }}
+        />
       </Suspense>
 
-      <div className="space-y-3 border-t border-zinc-200 pt-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Automations</h3>
-          {automationSaving ? <span className="text-xs text-zinc-500">Saving...</span> : null}
-        </div>
-        {!automationLoaded ? (
-          <p className="text-xs text-zinc-500">Loading automation settings...</p>
-        ) : (
-          <>
-            <label className="inline-flex items-center gap-2 text-sm text-zinc-700">
+      {settings ? (
+        <div className="space-y-3 border-t border-zinc-200 pt-4">
+          <CheckRow
+            label="Run the daily jobs"
+            description="Only while the app is open. A missed job runs the next time you open it that day."
+            checked={settings.enabled}
+            disabled={busy}
+            onChange={(enabled) => update({ enabled })}
+          />
+          <CheckRow
+            label="Write a daily digest"
+            checked={settings.digestEnabled}
+            disabled={busy || !settings.enabled}
+            onChange={(digestEnabled) => update({ digestEnabled })}
+          />
+          <div className="flex flex-wrap gap-3 text-sm">
+            <label className="flex flex-col gap-1 font-medium">
+              Update what the AI knows at
               <input
-                type="checkbox"
-                checked={Boolean(automationSettings?.enabled)}
-                onChange={(event) => {
-                  void updateAutomation({ enabled: event.target.checked });
-                }}
-                disabled={automationSaving}
+                type="time"
+                className="input font-normal"
+                value={settings.exportEmbedStartTime}
+                disabled={!settings.enabled}
+                onChange={(event) => update({ exportEmbedStartTime: event.target.value || "22:30" })}
               />
-              <span>Enable nightly export/embed/start loop</span>
             </label>
-            <div className="grid gap-3 md:grid-cols-2">
-              <label className="flex flex-col text-sm text-zinc-700">
-                <span className="font-medium">Export / Embed / Start time</span>
-                <input
-                  type="time"
-                  className="input mt-1"
-                  value={automationSettings?.exportEmbedStartTime ?? "22:30"}
-                  onChange={(event) => {
-                    const value = event.target.value || "22:30";
-                    void updateAutomation({ exportEmbedStartTime: value });
-                  }}
-                  disabled={!automationSettings?.enabled || automationSaving}
-                />
-              </label>
-              <label className="flex flex-col text-sm text-zinc-700">
-                <span className="font-medium">Digest time</span>
-                <input
-                  type="time"
-                  className="input mt-1"
-                  value={automationSettings?.digestTime ?? "09:00"}
-                  onChange={(event) => {
-                    const value = event.target.value || "09:00";
-                    void updateAutomation({ digestTime: value });
-                  }}
-                  disabled={!automationSettings?.enabled || automationSaving}
-                />
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-sm text-zinc-700">
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={Boolean(automationSettings?.digestEnabled)}
-                  onChange={(event) => {
-                    void updateAutomation({ digestEnabled: event.target.checked });
-                  }}
-                  disabled={!automationSettings?.enabled || automationSaving}
-                />
-                <span>Daily digest</span>
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  checked={Boolean(automationSettings?.digestAllowWeb)}
-                  onChange={(event) => {
-                    void updateAutomation({ digestAllowWeb: event.target.checked });
-                  }}
-                  disabled={
-                    !automationSettings?.enabled ||
-                    !automationSettings?.digestEnabled ||
-                    automationSaving
-                  }
-                />
-                <span>Allow web fallback</span>
-              </label>
-              <label className="inline-flex items-center gap-2">
-                <span className="font-medium">Scope</span>
-                <select
-                  className="input"
-                  value={automationSettings?.digestScope ?? "coach"}
-                  onChange={(event) => {
-                    const scope = event.target.value as AllyAutomationSettings["digestScope"];
-                    void updateAutomation({ digestScope: scope });
-                  }}
-                  disabled={
-                    !automationSettings?.enabled ||
-                    !automationSettings?.digestEnabled ||
-                    automationSaving
-                  }
-                >
-                  <option value="coach">Coach (play next)</option>
-                  <option value="deals">Deals</option>
-                  <option value="both">Both</option>
-                </select>
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="btn"
-                onClick={handleAutomationRun}
-                disabled={automationRunState.status === "pending"}
+            <label className="flex flex-col gap-1 font-medium">
+              Write the digest at
+              <input
+                type="time"
+                className="input font-normal"
+                value={settings.digestTime}
+                disabled={digestOff}
+                onChange={(event) => update({ digestTime: event.target.value || "09:00" })}
+              />
+            </label>
+            <label className="flex flex-col gap-1 font-medium">
+              Digest about
+              <select
+                className="input font-normal"
+                value={settings.digestScope}
+                disabled={digestOff}
+                onChange={(event) => update({ digestScope: event.target.value as AllyAutomationSettings["digestScope"] })}
               >
-                {automationRunState.status === "pending"
-                  ? "Running..."
-                  : "Run Export -> Embed -> Start now"}
-              </button>
-              {automationRunState.status === "success" && automationRunState.message ? (
-                <span className="text-xs text-emerald-600">{automationRunState.message}</span>
-              ) : null}
-              {automationRunState.status === "error" && automationRunState.error ? (
-                <span className="text-xs text-rose-600">
-                  {automationRunState.message} {automationRunState.error}
-                </span>
-              ) : null}
-            </div>
-            <div className="grid gap-2 text-xs text-zinc-500 md:grid-cols-2">
-              <div>Last export: {formatIso(automationSettings?.lastExportISO)}</div>
-              <div>Last embed: {formatIso(automationSettings?.lastEmbedISO)}</div>
-              <div>Last start: {formatIso(automationSettings?.lastStartISO)}</div>
-              <div className="flex items-center gap-2">
-                <span>Last digest: {formatIso(automationSettings?.lastDigestISO)}</span>
-                {automationSettings?.lastDigestISO ? (
-                  <span
-                    className={
-                      automationSettings?.lastDigestStatus === "error"
-                        ? "rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700"
-                        : "rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
-                    }
-                  >
-                    {(automationSettings?.lastDigestStatus ?? "ok").toUpperCase()}
-                  </span>
-                ) : null}
-              </div>
-            </div>
-          </>
-        )}
-      </div>
-
-      <div className="border-t border-zinc-200 pt-3">
-        <details
-          className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2"
-          open={logsExpanded}
-          onToggle={(event) => setLogsExpanded(event.currentTarget.open)}
-        >
-          <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-zinc-500">
-            Automation logs
-          </summary>
-          <div className="mt-2 space-y-2 text-xs text-zinc-600">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => void refreshLogs()}
-                disabled={!logsLoaded}
-              >
-                Refresh
-              </button>
-              <button
-                type="button"
-                className="btn-ghost"
-                onClick={() => void handleClearLogs()}
-                disabled={!logsLoaded || allyLogs.length === 0}
-              >
-                Clear
-              </button>
-              {logsError ? <span className="text-rose-600">{logsError}</span> : null}
-            </div>
-            {!logsLoaded ? (
-              <p className="text-xs text-zinc-500">Loading logs...</p>
-            ) : allyLogs.length === 0 ? (
-              <p className="text-xs text-zinc-500">No log entries yet.</p>
-            ) : (
-              <ul className="max-h-48 space-y-1 overflow-auto rounded border border-zinc-200 bg-white p-2">
-                {allyLogs.map((entry) => (
-                  <li
-                    key={entry.id ?? entry.atISO}
-                    className="space-y-1 border-b border-zinc-100 pb-1 last:border-0"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-medium text-zinc-700">
-                        {new Date(entry.atISO).toLocaleString()}
-                      </span>
-                      <span
-                        className={
-                          entry.level === "error"
-                            ? "rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-700"
-                            : entry.level === "warn"
-                            ? "rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-700"
-                            : "rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-700"
-                        }
-                      >
-                        {entry.level.toUpperCase()}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-zinc-600">{entry.msg}</div>
-                    {entry.ctx ? (
-                      <details className="text-[10px] text-zinc-500">
-                        <summary className="cursor-pointer">Context</summary>
-                        <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded bg-zinc-100 p-2 text-[10px] text-zinc-700">
-                          {JSON.stringify(entry.ctx, null, 2)}
-                        </pre>
-                      </details>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
-            )}
+                <option value="coach">What to play next</option>
+                <option value="deals">Deals</option>
+                <option value="both">Both</option>
+              </select>
+            </label>
           </div>
-        </details>
-      </div>
+          {settings.lastDigestISO ? (
+            <p className="text-sm text-zinc-600">
+              Last digest: {new Date(settings.lastDigestISO).toLocaleString()}
+              {settings.lastDigestStatus === "error" ? ", which failed. See the log below." : "."}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      <StatusLine status={status} />
+
+      <details className="border-t border-zinc-200 pt-4 text-sm">
+        <summary className="cursor-pointer font-semibold">Log</summary>
+        <div className="mt-3 space-y-3">
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-ghost" disabled={busy} onClick={() => void refreshLogs()}>
+              Refresh
+            </button>
+            <button type="button" className="btn-ghost" disabled={busy || logs.length === 0} onClick={clearLogs}>
+              Clear
+            </button>
+          </div>
+          {logs.length === 0 ? <p className="text-zinc-600">Nothing logged yet.</p> : null}
+          <ul className="max-h-64 space-y-2 overflow-auto">
+            {logs.map((entry) => (
+              <li key={entry.id ?? entry.atISO}>
+                <p>
+                  <span className="text-zinc-600">{new Date(entry.atISO).toLocaleString()}</span>{" "}
+                  {entry.level === "info" ? null : <strong>{entry.level}: </strong>}
+                  {entry.msg}
+                </p>
+                {entry.ctx ? (
+                  <details className="text-zinc-600">
+                    <summary className="cursor-pointer">Details</summary>
+                    <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-xs">
+                      {JSON.stringify(entry.ctx, null, 2)}
+                    </pre>
+                  </details>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </details>
     </>
   );
 }

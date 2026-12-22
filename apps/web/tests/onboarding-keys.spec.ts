@@ -72,11 +72,27 @@ test("a key to forget never reaches the database, and is gone in a new tab", asy
 
 type DesktopKeys = Record<string, string>;
 
-/** Stand in for the desktop side, following the agreed secrets_* commands. */
-async function mockDesktop(page: Page, keys: DesktopKeys = {}) {
-  await page.addInitScript((initial) => {
+type DesktopOptions = {
+  /** Whether this system can record play sessions. Only Windows can. */
+  tracking?: boolean;
+  ollama?: { running: boolean; models: string[]; model: string | null };
+  /** Makes the Credential Manager fail, as it can when Windows blocks it. */
+  storeError?: string;
+};
+
+/** Stand in for the desktop side. Answers and errors have the shape the real commands use. */
+async function mockDesktop(page: Page, keys: DesktopKeys = {}, options: DesktopOptions = {}) {
+  await page.addInitScript(([initial, { tracking = true, ollama, storeError }]) => {
     const store: Record<string, string> = JSON.parse(sessionStorage.getItem("mock-keys") ?? JSON.stringify(initial));
     const calls: Array<{ command: string; args: unknown }> = [];
+    const checkStore = () => {
+      if (storeError) throw storeError;
+    };
+    const missing = (provider: string, label: string) => ({
+      code: "missing_key",
+      provider,
+      message: `Add your ${label} key in Settings first.`,
+    });
     const status = () =>
       Object.fromEntries(
         ["rawg", "steam", "opencritic"].map((name) => [
@@ -86,21 +102,27 @@ async function mockDesktop(page: Page, keys: DesktopKeys = {}) {
       );
     const save = () => sessionStorage.setItem("mock-keys", JSON.stringify(store));
     const commands: Record<string, (args: any) => unknown> = {
-      secrets_status: status,
-      secrets_set: ({ name, value }) => ((store[name] = value), save(), status()),
-      secrets_clear: ({ name }) => (delete store[name], save(), status()),
+      secrets_status: () => (checkStore(), status()),
+      secrets_set: ({ name, value }) => (checkStore(), (store[name] = value), save(), null),
+      secrets_clear: ({ name }) => (checkStore(), delete store[name], save(), null),
       secrets_read: ({ name }) => {
-        if (name !== "rawg") throw "refused";
-        return store.rawg ?? null;
+        checkStore();
+        if (name !== "rawg") throw `The ${name} key cannot be read back.`;
+        if (!store.rawg) throw missing("rawg", "RAWG");
+        return store.rawg;
       },
       steam_resolve_vanity: () => {
-        if (!store.steam) throw { code: "missing_key", provider: "steam" };
+        if (!store.steam) throw missing("steam", "Steam");
         if (store.steam === "bad-steam-key") {
           throw `HTTP error: HTTP status client error (403 Forbidden) for url (https://api.steampowered.com/x?key=${store.steam}&vanityurl=valve)`;
         }
         return "76561197960287930";
       },
+      sessions_supported_cmd: () => tracking,
       sessions_enable_cmd: () => null,
+      ollama_status: () => ollama ?? { running: false, models: [], model: null },
+      ally_write_export: ({ contents }) => contents.length,
+      ally_chat_cmd: () => "Finish Hades.",
       pack_diagnostics_cmd: () => "/tmp/diagnostics.zip",
       steam_get_profile: () => {
         throw `HTTP error: error sending request for url (https://api.steampowered.com/y?key=${store.steam})`;
@@ -118,7 +140,7 @@ async function mockDesktop(page: Page, keys: DesktopKeys = {}) {
         },
       },
     });
-  }, keys);
+  }, [keys, options] as const);
 }
 
 test("on desktop, keys go to the native store and never into the database", async ({ page }) => {
@@ -190,20 +212,76 @@ test("a diagnostics file leaves out a key quoted in an error", async ({ page }) 
   expect(sent).not.toContain("secret-steam-key");
 });
 
+test("without a key, Explore on desktop asks for one", async ({ page }) => {
+  await mockRawg(page);
+  await mockDesktop(page);
+  await page.goto("/settings#keys");
+  const failure = await page.evaluate(async () => {
+    const { listTrending } = await import(/* @vite-ignore */ "/src/apis/rawg.ts" as string);
+    const { isMissingKeyError } = await import(/* @vite-ignore */ "/src/state/apiKeys.ts" as string);
+    return listTrending().catch((error: unknown) => isMissingKeyError(error, "rawg"));
+  });
+  expect(failure).toBe(true);
+});
+
+test("when the Credential Manager fails, the reason is shown instead of asking for the key again", async ({ page }) => {
+  const reason = "The Windows Credential Manager could not be read: access denied";
+  await mockDesktop(page, { rawg: GOOD_KEY }, { storeError: reason });
+  await page.goto("/settings#keys");
+  await expect(page.getByRole("alert")).toHaveText("The app could not check your saved keys.");
+  const failure = await page.evaluate(async () => {
+    const { listTrending } = await import(/* @vite-ignore */ "/src/apis/rawg.ts" as string);
+    return listTrending().catch((error: Error) => error.message);
+  });
+  expect(failure).toBe(reason);
+});
+
+const tracking = (page: Page) => page.getByRole("checkbox", { name: /record when i play/i });
+
 test("play tracking is off until the user turns it on, and the choice reaches the native side", async ({ page }) => {
   await mockDesktop(page);
   await page.goto("/settings#advanced");
-  const tracking = page.getByRole("checkbox", { name: /record when i play/i });
-  await expect.poll(() => callsTo(page, "sessions_enable_cmd")).toContainEqual({ enable: false });
-  await expect(tracking).not.toBeChecked();
-  await tracking.click();
+  await expect(tracking(page)).toBeEnabled();
+  await expect(tracking(page)).not.toBeChecked();
+  expect(await callsTo(page, "sessions_enable_cmd")).toEqual([]);
+
+  await tracking(page).click();
   await expect(page.getByText("Play tracking is on.")).toBeVisible();
-  await expect(tracking).toBeChecked();
-  expect((await callsTo(page, "sessions_enable_cmd")).at(-1)).toEqual({ enable: true });
+  await expect(tracking(page)).toBeChecked();
+  expect(await callsTo(page, "sessions_enable_cmd")).toEqual([{ enable: true }]);
 
   await page.reload();
-  await expect(tracking).toBeChecked();
-  expect(await callsTo(page, "sessions_enable_cmd")).not.toContainEqual({ enable: false });
+  await expect(tracking(page)).toBeChecked();
+});
+
+test("play tracking can't be turned on where the app can't record", async ({ page }) => {
+  await mockDesktop(page, {}, { tracking: false });
+  await page.goto("/settings#advanced");
+  await expect(page.getByText("Works in the Windows app only.")).toBeVisible();
+  await expect(tracking(page)).toBeDisabled();
+});
+
+test("the AI page says what Ollama still needs", async ({ page }) => {
+  await mockDesktop(page);
+  await page.goto("/settings#ai");
+  await expect(page.getByText("AI answers need Ollama, a free program from ollama.com.")).toBeVisible();
+});
+
+test("the AI page updates its copy of the library and answers a question", async ({ page }) => {
+  await mockDesktop(page, {}, { ollama: { running: true, models: ["llama3.1"], model: "llama3.1" } });
+  await page.goto("/settings#ai");
+  await expect(page.getByText("Ollama is running. llama3.1 answers your questions on this computer.")).toBeVisible();
+
+  await expect(page.getByText("No copy has been made yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Update now" }).click();
+  await expect(page.getByText("The AI now knows your current library.")).toBeVisible();
+  await expect(page.getByText(/Last updated/)).toBeVisible();
+  const written = (await callsTo(page, "ally_write_export")).map(({ label, filename }: any) => `${label}/${filename}`);
+  expect(written).toEqual(expect.arrayContaining(["my_library/library.json", "my_library/prices.json"]));
+
+  await page.getByLabel("Try a question").fill("What should I play?");
+  await page.getByRole("button", { name: "Ask" }).click();
+  await expect(page.getByText("Finish Hades.")).toBeVisible();
 });
 
 test("deleting everything on desktop also clears the saved keys", async ({ page }) => {

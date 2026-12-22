@@ -149,6 +149,18 @@ test("a file from the save dialog is read back before it counts as saved", async
   await expect(page.getByText(/Last backup:/)).toBeVisible();
 });
 
+test("a blocked save dialog falls back to a normal download", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      showSaveFilePicker: () => Promise.reject(new DOMException("blocked", "SecurityError")),
+    });
+  });
+  await page.goto("/settings#keys");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save a backup" }).click();
+  expect((await download).suggestedFilename()).toMatch(/^game-tracker-backup-.*\.json$/);
+});
+
 test("closing the save dialog is not an error and does not count as a backup", async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
