@@ -5,7 +5,7 @@ import { isPerfLoggingEnabled } from "@/db";
 type WorkerPayloadMap = {
   normalizeTitle: { input: string };
   mcKey: { title: string; platform?: string | null; url?: string | null };
-  parseCsv: { text: string };
+  parseCsv: { text: string; as?: "list" | "table" };
   fuzzyScore: { source: string; target: string };
 };
 
@@ -112,12 +112,13 @@ export async function computeMcKeyAsync(
   }
 }
 
-export async function parseCsvWithWorker(text: string): Promise<CsvTable> {
+/** `as` settles whether the file is a list or a table. Without it the parser decides. */
+export async function parseCsvWithWorker(text: string, as?: "list" | "table"): Promise<CsvTable> {
   try {
-    return await runWorker("parseCsv", { text });
+    return await runWorker("parseCsv", { text, as });
   } catch (error) {
     console.warn("[worker] parseCsv failed, falling back to main thread parser", error);
-    return parseCSVTable(text);
+    return parseCSVTable(text, as);
   }
 }
 

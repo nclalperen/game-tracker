@@ -5,7 +5,7 @@ import { canonicalPlatform, normalizeTitle, parseCSVTable, type CsvTable } from 
 type WorkerPayloadMap = {
   normalizeTitle: { input: string };
   mcKey: { title: string; platform?: string | null; url?: string | null };
-  parseCsv: { text: string };
+  parseCsv: { text: string; as?: "list" | "table" };
   fuzzyScore: { source: string; target: string };
 };
 
@@ -50,8 +50,10 @@ async function handleRequest<T extends keyof WorkerPayloadMap>(
       return normalizeTitle((payload as WorkerPayloadMap["normalizeTitle"]).input ?? "") as WorkerResultMap[T];
     case "mcKey":
       return computeMcKey(payload as WorkerPayloadMap["mcKey"]) as WorkerResultMap[T];
-    case "parseCsv":
-      return parseCSVTable((payload as WorkerPayloadMap["parseCsv"]).text) as WorkerResultMap[T];
+    case "parseCsv": {
+      const { text, as } = payload as WorkerPayloadMap["parseCsv"];
+      return parseCSVTable(text, as) as WorkerResultMap[T];
+    }
     case "fuzzyScore":
       return computeFuzzyScore(payload as WorkerPayloadMap["fuzzyScore"]) as WorkerResultMap[T];
     default:
