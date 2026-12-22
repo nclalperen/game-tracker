@@ -1631,6 +1631,26 @@ export async function setPriceCurrency(code: string | null): Promise<void> {
   else await deleteSetting(PRICE_CURRENCY_KEY);
 }
 
+const IMPORT_WORDS_KEY = "import.words";
+
+/** What the user picked in earlier imports for status and currency words, by the key of the word. */
+export async function getImportWords(): Promise<Map<string, string>> {
+  const stored = await getSetting(IMPORT_WORDS_KEY);
+  const entries = stored && typeof stored === "object" ? Object.entries(stored) : [];
+  return new Map(entries.filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
+/** Keeps what these words mean, and forgets those that are null. Other words stay as they are. */
+export async function saveImportWords(meanings: ReadonlyMap<string, string | null>): Promise<void> {
+  const words = await getImportWords();
+  for (const [key, meaning] of meanings) {
+    if (meaning == null) words.delete(key);
+    else words.set(key, meaning);
+  }
+  if (words.size) await setSetting(IMPORT_WORDS_KEY, Object.fromEntries(words));
+  else await deleteSetting(IMPORT_WORDS_KEY);
+}
+
 function hasPriceWithoutCurrency(row: LibraryItem): boolean {
   return row.price != null && !row.currencyCode;
 }

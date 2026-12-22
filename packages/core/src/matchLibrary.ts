@@ -245,7 +245,9 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
 
     if (mode !== "refresh" && price != null) {
       const samePrice = entry.price === price;
-      if (takes(id, "price", price, entry.price) && !samePrice) {
+      // Within one source an amount counts before a 0, whatever the order: "free" for one store, 20 for the other.
+      const wasFree = entry.price === 0 && price > 0 && (newEntries.has(id) || stated.has(`${id} price`));
+      if ((wasFree || takes(id, "price", price, entry.price)) && !samePrice) {
         entry.price = price;
         if (entry.priceTRY != null) entry.priceTRY = price;
         entry.currencyCode = currencyCode;

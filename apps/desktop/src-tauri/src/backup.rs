@@ -195,7 +195,7 @@ mod tests {
 
   #[test]
   fn a_folder_without_write_rights_gets_a_plain_sentence() {
-    let error = sentence(&io::Error::from_raw_os_error(5));
+    let error = sentence(&io::Error::from(io::ErrorKind::PermissionDenied));
     assert_eq!(error, "The backup was not saved, because Windows doesn't allow writing there. Pick another folder.");
   }
 }
