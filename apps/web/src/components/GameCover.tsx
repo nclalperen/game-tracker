@@ -101,8 +101,9 @@ export default function GameCover({
   if (!src) {
     return (
       <div className={`${frame} flex items-end bg-zinc-600 p-2 text-white`} role="img" aria-label={`${title || "Game"}, no cover`}>
-        <span className="line-clamp-4 break-words text-xs font-semibold leading-tight" aria-hidden="true">
-          {title}
+        <span className={`line-clamp-4 break-words font-semibold leading-tight ${size === "lg" ? "text-base" : "text-xs"}`} aria-hidden="true">
+          {/* The smallest covers have room for one letter, next to a title that says the rest. */}
+          {size === "xs" ? title.charAt(0) : title}
         </span>
       </div>
     );

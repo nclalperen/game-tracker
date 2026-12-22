@@ -24,13 +24,19 @@ async function openGames(page: Page, games: Record<string, Paid>, usualCurrency?
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
+/** Opens a game from the grid and returns its details beside it. */
+async function openDetails(page: Page, title: string) {
+  await card(page, title).getByRole("button", { name: title, exact: true }).click();
+  return page.getByRole("complementary", { name: `${title} details` });
+}
+
 const saved = async (page: Page, title: string) => {
   const row = (await dumpStores(page)).library.find((entry) => entry.id === title);
   return [row?.status, row?.price ?? null, row?.priceTRY ?? null, row?.currencyCode ?? null];
 };
 
 async function edit(page: Page, title: string, change: (dialog: ReturnType<Page["getByRole"]>) => Promise<unknown>) {
-  await page.getByRole("button", { name: `Edit ${title}` }).click();
+  await (await openDetails(page, title)).getByRole("button", { name: "Edit", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: `Edit ${title}` });
   await change(dialog);
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -41,7 +47,7 @@ test("a new price takes the currency for new prices, and another one can be chos
   await openGames(page, { First: {}, Second: {} }, "EUR");
   await edit(page, "First", (dialog) => dialog.getByLabel("Price you paid").fill("15"));
   expect(await saved(page, "First")).toEqual(["Backlog", 15, 15, "EUR"]);
-  await expect(card(page, "First").getByText("€15", { exact: true })).toBeVisible();
+  await expect(page.getByRole("complementary").getByText("€15", { exact: true })).toBeVisible();
 
   await edit(page, "Second", async (dialog) => {
     await dialog.getByLabel("Price you paid").fill("20");
@@ -60,7 +66,7 @@ test("changing only the status adds no price and no currency", async ({ page }) 
   expect(await saved(page, "Pounds")).toEqual(["Playing", 10, 10, "GBP"]);
 });
 
-test("prices show their own sign, on the card, in the table and in the details", async ({ page }) => {
+test("prices show their own sign, in the details and in the list", async ({ page }) => {
   const shown = { Euro: "€15", Pound: "£10.50", Yen: "¥5,990", Lira: "₺299", Dollar: "$20", Unknown: "42.50 (no currency)" };
   await openGames(page, {
     Euro: { price: 15, currencyCode: "EUR" },
@@ -71,15 +77,12 @@ test("prices show their own sign, on the card, in the table and in the details",
     Unknown: { price: 42.5 },
   });
   for (const [title, price] of Object.entries(shown)) {
-    await expect(card(page, title).getByText(price, { exact: true })).toBeVisible();
+    await expect((await openDetails(page, title)).locator("dd").getByText(price, { exact: true })).toBeVisible();
   }
-  for (const title of ["Euro", "Unknown"] as const) {
-    const open = card(page, title).getByRole("button", { name: title, exact: true });
-    await open.click();
-    await expect(card(page, title).locator("dd").getByText(shown[title], { exact: true })).toBeVisible();
-    await open.click();
-  }
-  await page.getByRole("button", { name: "Show as table" }).click();
+  await page.getByRole("button", { name: "Set currency" }).click();
+  await expect(page.getByRole("dialog", { name: "Edit Unknown" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "List", exact: true }).click();
   for (const price of Object.values(shown)) {
     await expect(page.getByRole("cell", { name: price, exact: true })).toBeVisible();
   }

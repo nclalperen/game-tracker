@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { flags, normalizeTitle, type Identity, type LibraryItem, type Status } from "@tracker/core";
 import Modal from "@/components/Modal";
 import { DataInspector } from "@/components/DataInspector";
@@ -8,8 +8,10 @@ import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { useHLTB } from "@/hooks/useHLTB";
 import { useIGDB } from "@/hooks/useIGDB";
 import { currencyOptions } from "@/utils/currency";
+import Field from "@/ui/Field";
+import { confirmAction, showToast } from "@/ui/dialogs";
 import { invalidateGameDetails } from "./detailsModule";
-import { criticScores, hoursToBeat, notifyLibraryChanged, STATUSES, type Row } from "./rows";
+import { criticScores, hoursToBeat, reloadLibrary, STATUSES, type Row } from "./rows";
 import { findSteamPrice, syncSteamPlaytime } from "./steamSync";
 
 type Draft = {
@@ -48,7 +50,7 @@ function NumberField({
   onChange: (value: number | null) => void;
 }) {
   return (
-    <Labelled label={label}>
+    <Field label={label}>
       <input
         className="input"
         type="number"
@@ -58,27 +60,17 @@ function NumberField({
         value={value ?? ""}
         onChange={(event) => onChange(event.target.value === "" ? null : event.target.valueAsNumber)}
       />
-    </Labelled>
-  );
-}
-
-function Labelled({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
-      {label}
-      {children}
-    </label>
+    </Field>
   );
 }
 
 type EditorProps = {
   row: Row;
   onClose: () => void;
-  onNotify: (message: string) => void;
 };
 
 /** Edits one library entry. Mount it with a `key` so a different entry starts from its own values. */
-export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
+export default function GameEditor({ row, onClose }: EditorProps) {
   const { identity } = row;
   const title = identity?.title?.trim() ?? "";
   const appid = identity?.appid ?? null;
@@ -110,7 +102,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     if (Object.keys(item).length) await db.library.update(row.id, item);
     if (identity?.id && Object.keys(game).length) await db.identities.update(identity.id, game);
     invalidateGameDetails(row.identityId);
-    notifyLibraryChanged();
+    void reloadLibrary();
   };
 
   /** Runs one lookup at a time and always ends with a message, also when it fails. */
@@ -215,16 +207,22 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
         criticScoreSource,
       },
     );
-    onNotify(`${title || "Game"} saved.`);
+    showToast(`${title || "Game"} saved.`);
     onClose();
   };
 
   const remove = async () => {
-    if (!confirm(`Delete "${title || "this game"}" from your library?`)) return;
+    const confirmed = await confirmAction({
+      title: `Delete ${title || "this game"}?`,
+      text: "It leaves your library, along with its price and status. This can't be undone.",
+      action: "Delete",
+      danger: true,
+    });
+    if (!confirmed) return;
     await db.library.delete(row.id);
     invalidateGameDetails(row.identityId);
-    notifyLibraryChanged();
-    onNotify(`${title || "Game"} deleted.`);
+    void reloadLibrary();
+    showToast(`${title || "Game"} deleted.`);
     onClose();
   };
 
@@ -245,7 +243,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
         {context.length ? <p className="text-sm">{[...new Set(context)].join(" · ")}</p> : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <Labelled label="Status">
+          <Field label="Status">
             <select
               className="select"
               value={draft.status}
@@ -255,10 +253,10 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
                 <option key={status}>{status}</option>
               ))}
             </select>
-          </Labelled>
+          </Field>
           <NumberField label="Hours to beat" value={draft.hours} onChange={(hours) => patch({ hours })} />
           <NumberField label="Price you paid" value={draft.price} onChange={(price) => patch({ price })} />
-          <Labelled label="Currency">
+          <Field label="Currency">
             <select
               className="select"
               value={draft.currency}
@@ -271,7 +269,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
                 </option>
               ))}
             </select>
-          </Labelled>
+          </Field>
           <NumberField label="OpenCritic score" max={100} value={draft.openCritic} onChange={(openCritic) => patch({ openCritic })} />
           <NumberField label="Metacritic score" max={100} value={draft.metacritic} onChange={(metacritic) => patch({ metacritic })} />
         </div>
@@ -283,7 +281,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
               <button
                 key={name}
                 type="button"
-                className="btn-ghost border-[color:var(--color-border)] text-sm"
+                className="btn-ghost !text-sm"
                 disabled={Boolean(off) || busy != null || !title}
                 onClick={run(name, task)}
               >
@@ -296,9 +294,9 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
 
         <div className="flex flex-wrap items-end gap-2">
           <div className="min-w-0 flex-1 basis-56">
-            <Labelled label="Steam app ID or store address">
+            <Field label="Steam app ID or store address">
               <input className="input" value={appidInput} onChange={(event) => setAppidInput(event.target.value)} />
-            </Labelled>
+            </Field>
           </div>
           <button
             type="button"
@@ -321,7 +319,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
           <button type="button" className="btn-ghost" onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn-ghost ml-auto !text-red-700 dark:!text-red-300" onClick={remove}>
+          <button type="button" className="btn-ghost ml-auto !text-danger" onClick={remove}>
             Delete game
           </button>
         </div>

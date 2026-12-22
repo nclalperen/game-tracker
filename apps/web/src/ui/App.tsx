@@ -1,17 +1,35 @@
 import { useEffect } from "react";
-import { Outlet, NavLink } from "react-router-dom";
+import { Outlet, useLocation } from "react-router-dom";
 import { ensureSeed } from "@/utils/seed";
 import EnrichmentHUD from "@/overlays/EnrichmentHUD";
 import WishlistSyncHUD from "@/overlays/WishlistSyncHUD";
-import ThemeToggle from "@/components/ThemeToggle";
 import { initSessionBridge } from "@/desktop/sessionBridge";
 import { isTauri } from "@/desktop/bridge";
 import { startAllyAutomationLoop } from "@/ally/automation";
 import { openLinksInBrowser } from "@/desktop/externalLinks";
+import { DialogHost } from "@/ui/dialogs";
+import { LIBRARY_CHANGED, reloadLibrary } from "@/ui/library/rows";
+import { SideNavigation, TabBar } from "@/ui/Navigation";
+import { HAS_SIDE_NAV, useMediaQuery } from "@/ui/useMediaQuery";
 
 export default function App() {
+  const hasSideNav = useMediaQuery(HAS_SIDE_NAV);
+  const { pathname } = useLocation();
+  const onLibrary = pathname === "/";
+
+  // Other pages can change the library too, so it is read again on every page change.
   useEffect(() => {
-    ensureSeed();
+    void ensureSeed().then(reloadLibrary);
+  }, [pathname]);
+
+  // The sample games, for one, are added and removed without leaving the page.
+  useEffect(() => {
+    const reload = () => void reloadLibrary();
+    window.addEventListener(LIBRARY_CHANGED, reload);
+    return () => window.removeEventListener(LIBRARY_CHANGED, reload);
+  }, []);
+
+  useEffect(() => {
     void initSessionBridge();
     let stopAutomation: (() => void) | undefined;
     let stopLinks: (() => void) | undefined;
@@ -52,22 +70,15 @@ export default function App() {
       </a>
       <EnrichmentHUD />
       <WishlistSyncHUD />
-      <div className="mx-auto max-w-6xl p-4">
-        <header className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <nav aria-label="Main" className="app-nav -mx-2 flex flex-wrap text-sm font-medium">
-            <NavLink to="/" end>Library</NavLink>
-            <NavLink to="/explore">Explore</NavLink>
-            <NavLink to="/wishlist">Wishlist</NavLink>
-            <NavLink to="/deals">Deals</NavLink>
-            <NavLink to="/suggestions">Suggestions</NavLink>
-            <NavLink to="/settings">Settings</NavLink>
-          </nav>
-          <ThemeToggle />
-        </header>
-        <main id="main" tabIndex={-1} className="outline-none">
+      <div className="app-shell">
+        {hasSideNav ? <SideNavigation /> : null}
+        {/* The library uses the full width. Other pages keep a readable measure. */}
+        <main id="main" tabIndex={-1} className={onLibrary ? "app-main" : "app-main app-main--page"}>
           <Outlet />
         </main>
+        {hasSideNav ? null : <TabBar />}
       </div>
+      <DialogHost />
     </>
   );
 }

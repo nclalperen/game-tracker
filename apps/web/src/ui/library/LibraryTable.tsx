@@ -40,12 +40,14 @@ export default function LibraryTable({
   rows,
   sort,
   onSort,
-  onEdit,
+  openId,
+  onOpen,
 }: {
   rows: Row[];
   sort: SortState;
   onSort: (field: SortField) => void;
-  onEdit: (row: Row) => void;
+  openId: string | null;
+  onOpen: (identityId: string) => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
@@ -60,7 +62,7 @@ export default function LibraryTable({
   const spacer = (height: number) =>
     height > 0 ? (
       <tr aria-hidden="true" style={{ height }}>
-        <td colSpan={COLUMNS.length + 1} />
+        <td colSpan={COLUMNS.length} />
       </tr>
     ) : null;
 
@@ -71,7 +73,7 @@ export default function LibraryTable({
       role="region"
       aria-label="Library table"
       tabIndex={0}
-      className="card !p-0 max-h-[75vh] overflow-auto"
+      className="card max-h-[75vh] overflow-auto !p-0"
     >
       <table className="w-full whitespace-nowrap text-sm" aria-rowcount={rows.length + 1}>
         <thead className="library-table__head sticky top-0 z-10">
@@ -94,9 +96,6 @@ export default function LibraryTable({
                 </th>
               );
             })}
-            <th scope="col" className="px-3 py-1">
-              <span className="sr-only">Actions</span>
-            </th>
           </tr>
         </thead>
         <tbody>
@@ -109,12 +108,20 @@ export default function LibraryTable({
                 ref={virtualizer.measureElement}
                 data-index={index}
                 aria-rowindex={index + 2}
-                className="border-t border-[color:var(--color-border)]"
+                className={clsx("border-t border-line", openId === row.identityId && "bg-fill")}
               >
                 {COLUMNS.map(({ field, numeric, render }) =>
                   field === "title" ? (
-                    <th key={field} scope="row" className="max-w-xs truncate px-3 py-1 text-left font-medium">
-                      {render(row) ?? "Untitled game"}
+                    <th key={field} scope="row" className="max-w-xs px-3 text-left font-semibold">
+                      <button
+                        type="button"
+                        className="block min-h-11 w-full truncate text-left"
+                        data-game={row.identityId}
+                        aria-expanded={openId === row.identityId}
+                        onClick={() => onOpen(row.identityId)}
+                      >
+                        {render(row) ?? "Untitled game"}
+                      </button>
                     </th>
                   ) : (
                     <td key={field} className={clsx("px-3 py-1", numeric && "text-right tabular-nums")}>
@@ -122,16 +129,6 @@ export default function LibraryTable({
                     </td>
                   ),
                 )}
-                <td className="px-3 py-1 text-right">
-                  <button
-                    type="button"
-                    className="btn-ghost !py-1"
-                    onClick={() => onEdit(row)}
-                    aria-label={`Edit ${row.identity?.title ?? "untitled game"}`}
-                  >
-                    Edit
-                  </button>
-                </td>
               </tr>
             );
           })}

@@ -28,7 +28,7 @@ function matchStore(text: string): StoreId | null {
 }
 
 /** Where the entry was bought. Your own account says more than the list of shops that sell the game. */
-export function inferStore(row: Row, rawgStores?: RawgGameCache["stores"]): StoreId | null {
+export function inferStore(row: Pick<Row, "account" | "accountId" | "services" | "identity">, rawgStores?: RawgGameCache["stores"]): StoreId | null {
   const owned = [row.account?.label, row.accountId, ...(row.services ?? [])].filter(Boolean).join(" ").toLowerCase();
   return (
     matchStore(owned) ??

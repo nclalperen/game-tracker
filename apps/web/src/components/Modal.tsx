@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import Icon from "@/ui/Icon";
 
 /**
  * A dialog on top of the page. The browser's own <dialog> keeps the focus inside
@@ -8,11 +9,14 @@ export default function Modal({
   open,
   title,
   onClose,
+  size = "medium",
   children,
 }: {
   open: boolean;
   title: string;
   onClose: () => void;
+  /** "full" covers the screen and offers a way back instead of a close button. */
+  size?: "small" | "medium" | "full";
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -36,7 +40,7 @@ export default function Modal({
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={`modal modal--${size}`}
       aria-labelledby={titleId}
       onCancel={(event) => {
         // A file picker inside the dialog also sends "cancel".
@@ -53,15 +57,22 @@ export default function Modal({
       }}
     >
       <div className="modal__panel">
-        <header className="flex items-center justify-between gap-4 border-b border-[color:var(--color-border)] p-4">
-          <h2 id={titleId} className="min-w-0 text-lg font-semibold">
+        <header className={size === "full" ? "px-1 pt-2" : "flex items-center justify-between gap-4 pl-5 pr-2 pt-3"}>
+          <h2 id={titleId} className={size === "full" ? "sr-only" : "min-w-0 text-xl font-bold"}>
             {title}
           </h2>
-          <button type="button" className="btn-ghost" onClick={onClose}>
-            Close
-          </button>
+          {size === "full" ? (
+            <button type="button" className="btn-ghost btn-quiet !gap-1.5 !px-3" onClick={onClose}>
+              <Icon name="back" size={22} />
+              Back
+            </button>
+          ) : (
+            <button type="button" className="btn-ghost btn-quiet btn-icon" aria-label="Close" onClick={onClose}>
+              <Icon name="close" size={22} />
+            </button>
+          )}
         </header>
-        <div className="p-4">{children}</div>
+        <div className={size === "full" ? "px-4 pb-8 pt-2" : "px-5 pb-5 pt-3"}>{children}</div>
       </div>
     </dialog>
   );

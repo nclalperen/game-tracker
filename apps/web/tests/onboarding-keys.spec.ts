@@ -67,8 +67,8 @@ test("game details open without a key, ask for it, and go on once it is saved", 
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Look around with sample games" }).click();
-  const game = page.getByRole("article").filter({ has: page.getByRole("button", { name: "Hades", exact: true }) });
-  await game.getByRole("button", { name: "Hades", exact: true }).click();
+  await page.getByRole("article").getByRole("button", { name: "Hades", exact: true }).click();
+  const game = page.getByRole("dialog", { name: "Hades details" });
   await expect(game.getByText("You paid")).toBeVisible();
   await expect(game.getByLabel("RAWG key", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);

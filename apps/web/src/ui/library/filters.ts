@@ -1,5 +1,5 @@
 import { pricePerHour } from "@tracker/core";
-import { criticScores, hoursToBeat, type Row } from "./rows";
+import { criticScores, hoursLeft, hoursToBeat, type Row } from "./rows";
 
 export const ALL = "ALL";
 
@@ -28,6 +28,8 @@ export type LibraryFilters = AdvancedFilters & {
   status: string;
   platform: string;
   search: string;
+  /** Only games that can be finished in this many minutes. */
+  maxMinutesLeft: number | null;
 };
 
 export const NO_ADVANCED_FILTERS: AdvancedFilters = {
@@ -53,12 +55,16 @@ export const NO_FILTERS: LibraryFilters = {
   status: ALL,
   platform: "",
   search: "",
+  maxMinutesLeft: null,
 };
 
-export function hasAdvancedFilters(filters: LibraryFilters): boolean {
-  return (Object.keys(NO_ADVANCED_FILTERS) as (keyof AdvancedFilters)[]).some(
-    (key) => filters[key] !== NO_ADVANCED_FILTERS[key],
-  );
+/** Everything the filter panel sets, back to off. */
+export const NO_PANEL_FILTERS = { ...NO_ADVANCED_FILTERS, member: ALL, platform: "" };
+
+export function countPanelFilters(filters: LibraryFilters): number {
+  return (Object.keys(NO_PANEL_FILTERS) as (keyof typeof NO_PANEL_FILTERS)[]).filter(
+    (key) => filters[key] !== NO_PANEL_FILTERS[key],
+  ).length;
 }
 
 function toNumber(raw: string): number | null {
@@ -95,6 +101,11 @@ export function filterRows(rows: Row[], filters: LibraryFilters): Row[] {
     if (platform && !(row.identity?.platform ?? "").toLowerCase().includes(platform)) return false;
     if (search && !(row.identity?.title ?? "").toLowerCase().includes(search)) return false;
 
+    if (filters.maxMinutesLeft != null) {
+      const left = hoursLeft(row);
+      if (left == null || left * 60 > filters.maxMinutesLeft) return false;
+    }
+
     const rowPrice = row.price ?? null;
     const rowHours = hoursToBeat(row);
     const { openCritic, metacritic } = criticScores(row);
@@ -122,7 +133,7 @@ export function filterRows(rows: Row[], filters: LibraryFilters): Row[] {
   });
 }
 
-export const SORT_FIELDS = ["title", "platform", "status", "price", "ttb", "pph", "oc", "mc", "acquired"] as const;
+export const SORT_FIELDS = ["title", "platform", "status", "price", "ttb", "pph", "oc", "mc", "score", "acquired"] as const;
 export type SortField = (typeof SORT_FIELDS)[number];
 export type SortDirection = "asc" | "desc";
 export type SortState = { field: SortField; direction: SortDirection };
@@ -147,6 +158,10 @@ function sortValue(row: Row, field: SortField): string | number | null {
       return criticScores(row).openCritic;
     case "mc":
       return criticScores(row).metacritic;
+    case "score": {
+      const { metacritic, openCritic } = criticScores(row);
+      return metacritic ?? openCritic;
+    }
     case "acquired":
       return toTime(row.acquiredAt);
   }

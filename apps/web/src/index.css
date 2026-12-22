@@ -1,69 +1,482 @@
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("./assets/fonts/hanken-grotesk-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+/* Turkish letters and the lira sign are in this file. */
+@font-face {
+  font-family: "Hanken Grotesk";
+  src: url("./assets/fonts/hanken-grotesk-latin-ext-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+    U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
+/* Covers carry the colour, so everything around them stays neutral. */
 :root {
-  --color-bg: #f4f4f5;
+  --color-bg: #ffffff;
+  --color-side: #f3f3f1;
   --color-surface: #ffffff;
-  --color-surface-subtle: #f9fafb;
-  --color-border: #e4e4e7;
-  --color-text: #18181b;
-  --color-text-muted: #52525b;
-  --shadow-elevated: 0 2px 10px rgba(0, 0, 0, 0.08);
-  --color-accent: #059669;
-  --color-link-hover: #059669;
+  --color-surface-subtle: #f3f3f1;
+  --color-fill: #eceae6;
+  --color-border: #deded9;
+  /* Outline of fields: 3:1 against the page, so an empty field can be found. */
+  --color-field: #85888e;
+  --color-text: #17181a;
+  --color-text-muted: #5b5e64;
+  --color-accent: #0b6b45;
+  --color-link-hover: #0b6b45;
+  --color-primary: #17181a;
+  --color-on-primary: #ffffff;
+  --color-danger: #b3261a;
+  --shadow-elevated: none;
 }
 
 [data-theme="dark"] {
   color-scheme: dark;
-  --color-bg: #09090b;
-  --color-surface: #18181b;
-  --color-surface-subtle: #111113;
-  --color-border: #27272a;
-  --color-text: #f4f4f5;
-  --color-text-muted: #a1a1aa;
-  --shadow-elevated: 0 18px 36px rgba(0, 0, 0, 0.45);
-  --color-accent: #10b981;
-  --color-link-hover: #34d399;
+  --color-bg: #131415;
+  --color-side: #1b1c1e;
+  --color-surface: #131415;
+  --color-surface-subtle: #1b1c1e;
+  --color-fill: #282a2d;
+  --color-border: #303236;
+  --color-field: #7b7f86;
+  --color-text: #f2f2ef;
+  --color-text-muted: #a9acb2;
+  --color-accent: #4fd39a;
+  --color-link-hover: #4fd39a;
+  --color-primary: #f2f2ef;
+  --color-on-primary: #131415;
+  --color-danger: #ff9b90;
 }
 
-/* Filters share the row while there is room for a usable field, then wrap. */
+:focus-visible {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.app-shell {
+  min-height: 100dvh;
+}
+.app-main {
+  min-width: 0;
+  outline: none;
+  padding-bottom: calc(4.5rem + env(safe-area-inset-bottom));
+}
+.app-main--page {
+  padding: 1rem 1rem calc(6rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 1024px) {
+  .app-shell {
+    display: grid;
+    grid-template-columns: 14.5rem minmax(0, 1fr);
+  }
+  .app-main {
+    padding-bottom: 0;
+  }
+  .app-main--page {
+    max-width: 80rem;
+    padding: 1.5rem 2rem 2.5rem;
+  }
+}
+
+.side-nav {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  padding: 1.5rem 0.75rem;
+  background: var(--color-side);
+}
+.nav-item,
+.shelf-link {
+  display: flex;
+  flex: none;
+  align-items: center;
+  border-radius: 0.5rem;
+  padding: 0 0.75rem;
+  color: var(--color-text);
+}
+.nav-item {
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  font-size: 0.9375rem;
+  font-weight: 500;
+}
+.shelf-link {
+  justify-content: space-between;
+  min-height: 2.25rem;
+  font-size: 0.875rem;
+}
+.nav-item:hover,
+.shelf-link:hover {
+  background: var(--color-fill);
+  color: var(--color-text);
+}
+.nav-item[aria-current="page"],
+.shelf-link[aria-current="page"] {
+  font-weight: 700;
+}
+.nav-item[aria-current="page"] {
+  background: var(--color-fill);
+}
+
+.tab-bar {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 30;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  height: calc(4.5rem + env(safe-area-inset-bottom));
+  padding-bottom: env(safe-area-inset-bottom);
+  background: var(--color-side);
+  border-top: 1px solid var(--color-border);
+}
+.tab-bar > * {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+}
+.tab-bar > [aria-current="page"],
+.tab-bar > [data-current] {
+  font-weight: 700;
+  color: var(--color-text);
+}
+.tab-bar > :focus-visible {
+  outline-offset: -4px;
+}
+
+/* The library, with the open game beside the grid when there is room. */
+.library--with-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 28.75rem;
+}
+.library__games {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1rem 1rem 2rem;
+}
+@media (min-width: 1024px) {
+  .library__games {
+    gap: 1.5rem;
+    padding: 1.5rem 1.5rem 2rem 2rem;
+  }
+}
+.details-pane {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow-y: auto;
+  border-left: 1px solid var(--color-border);
+  padding: 1.5rem;
+  outline: none;
+}
+.details-pane > .details-pane__close {
+  display: flex;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: -0.75rem -0.75rem 0 auto;
+  background: var(--color-bg);
+}
+
+/* On a phone, sorting and the view choice open together with the filters. */
 .library-toolbar {
   display: grid;
-  gap: 0.75rem;
-  grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr));
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 0.75rem 0.5rem;
+  align-items: center;
+}
+.library-toolbar h1,
+.library-toolbar .search-field {
+  grid-column: 1 / 3;
+}
+.library-toolbar__import {
+  grid-area: 1 / 3;
+}
+.library-toolbar__filters {
+  grid-area: 2 / 3;
+}
+.library-toolbar__sort {
+  display: flex;
+  grid-area: 3 / 1 / auto / 3;
+  align-items: center;
+  height: 2.75rem;
+  border: 1px solid var(--color-field);
+  border-radius: 0.5rem;
+  padding-left: 0.875rem;
+  font-size: 0.9375rem;
+  color: var(--color-text-muted);
+}
+.library-toolbar__sort select {
+  min-width: 0;
+  flex: 1;
+  align-self: stretch;
+  margin-right: 0.375rem;
+  padding: 0 0.375rem;
+  background: var(--color-bg);
+  font-weight: 600;
+  color: var(--color-text);
+  outline: none;
+}
+.library-toolbar__sort:focus-within {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.library-toolbar__view {
+  grid-area: 3 / 3;
+  justify-self: end;
+}
+@media (max-width: 1023px) {
+  .library-toolbar:not(.library-toolbar--open) :is(.library-toolbar__sort, .library-toolbar__view) {
+    display: none;
+  }
+}
+@media (min-width: 1024px) {
+  .library-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+  .library-toolbar h1 {
+    margin-right: 0.75rem;
+  }
+  /* An open game leaves less room, and importing can wait until it is closed. */
+  .library--with-details .library-toolbar__import {
+    display: none;
+  }
+  .library--with-details .library-toolbar__sort {
+    width: 10rem;
+  }
+}
+.search-field {
+  display: flex;
+  flex: 1 1 9rem;
+  min-width: 0;
+  align-items: center;
+  gap: 0.625rem;
+  height: 2.75rem;
+  border-radius: 0.5rem;
+  padding: 0 0.875rem;
+  background: var(--color-fill);
+  color: var(--color-text-muted);
+}
+.search-field:focus-within {
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.search-field input {
+  min-width: 0;
+  flex: 1;
+  background: transparent;
+  color: var(--color-text);
+  outline: none;
+}
+.search-field input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
 }
 
-/* The title button covers the whole card, so a click anywhere opens the game. */
+.shelf-chips {
+  display: flex;
+  gap: 0.5rem;
+  margin: 0 -1rem;
+  padding: 0.25rem 1rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.shelf-chips a {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2.75rem;
+  border: 1px solid var(--color-border);
+  border-radius: 1.375rem;
+  padding: 0 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.shelf-chips a[aria-current="page"] {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.playing-now {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr));
+  gap: 0.75rem;
+}
+.playing-now__game {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.75rem;
+  border-radius: 0.625rem;
+  padding: 0.625rem;
+  background: var(--color-side);
+  text-align: left;
+}
+.playing-now__game:hover {
+  background: var(--color-fill);
+}
+.playing-now__game .progress {
+  background: var(--color-border);
+}
+
+.game-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.game-card h3 {
+  margin: 0.5rem 0 0.125rem;
+}
+.game-card .progress {
+  margin-top: 0.375rem;
+}
+.game-card__cover {
+  position: relative;
+}
+.game-card--open .game-card__cover {
+  border-radius: 0.375rem;
+  outline: 3px solid var(--color-accent);
+  outline-offset: 3px;
+}
+.game-card__done {
+  position: absolute;
+  right: 0.375rem;
+  bottom: 0.375rem;
+  display: grid;
+  width: 1.5rem;
+  height: 1.5rem;
+  place-items: center;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #0b6b45;
+}
+/* The title is the button; it covers the whole card so a click anywhere opens the game. */
 .game-card__open::after {
   content: "";
   position: absolute;
   inset: 0;
-  border-radius: inherit;
+  border-radius: 0.375rem;
 }
 .game-card__open:focus-visible {
   outline: none;
 }
 .game-card__open:focus-visible::after {
-  border-radius: 0.75rem;
   outline: 3px solid var(--color-accent);
-  outline-offset: 2px;
+  outline-offset: 4px;
+}
+
+.letter-rail {
+  display: none;
+}
+@media (min-height: 44rem) {
+  .letter-rail {
+    position: sticky;
+    top: 1rem;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    justify-content: space-between;
+    order: 1;
+    height: min(100dvh - 2rem, 46rem);
+    font-size: 0.75rem;
+    font-weight: 600;
+    color: var(--color-text-muted);
+  }
+}
+.letter-rail button {
+  width: 1.5rem;
+  min-height: 1.5rem;
+  border-radius: 0.25rem;
+}
+.letter-rail button:hover {
+  background: var(--color-fill);
+}
+.letter-rail button[aria-current] {
+  color: var(--color-accent);
+}
+.letter-rail button:disabled {
+  background: none;
+  opacity: 0.4;
+}
+
+.tabs {
+  display: flex;
+  gap: 1.25rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--color-border);
+}
+.tabs button {
+  flex: none;
+  min-height: 2.75rem;
+  border-bottom: 3px solid transparent;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-text-muted);
+}
+.tabs button[aria-selected="true"] {
+  border-color: var(--color-accent);
+  color: var(--color-text);
+}
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 5rem 1rem;
+  text-align: center;
+}
+
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  z-index: 60;
+  width: max-content;
+  max-width: calc(100vw - 2rem);
+  transform: translateX(-50%);
+  border-radius: 0.5rem;
+  padding: 0.75rem 1rem;
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+@media (min-width: 1024px) {
+  .toast {
+    bottom: 1.5rem;
+  }
 }
 
 .library-table__head {
-  background: var(--color-surface);
+  background: var(--color-bg);
   box-shadow: 0 1px 0 var(--color-border);
-}
-
-.details-section {
-  border: 1px solid var(--color-border);
-  border-radius: 0.75rem;
-  background: var(--color-surface);
-  padding: 1rem;
-  font-size: 0.875rem;
-}
-.details-section h3 {
-  font-weight: 600;
 }
 
 .modal {
@@ -77,6 +490,16 @@
   border-radius: 0.75rem;
   background: var(--color-surface);
   color: var(--color-text);
+}
+.modal--small {
+  width: min(27rem, calc(100vw - 1.5rem));
+}
+.modal--full {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  border: 0;
+  border-radius: 0;
 }
 .modal::backdrop {
   background: rgba(0, 0, 0, 0.5);
@@ -95,13 +518,6 @@
 .skip-link:focus {
   top: 0.5rem;
   color: var(--color-bg);
-}
-
-.app-nav a {
-  display: inline-flex;
-  align-items: center;
-  min-height: 2.5rem;
-  padding: 0 0.5rem;
 }
 
 .badge {
@@ -160,52 +576,104 @@
 }
 
 .card {
-  border-radius: 0.75rem;
+  border-radius: 0.625rem;
   background: var(--color-surface);
   border: 1px solid var(--color-border);
-  box-shadow: var(--shadow-elevated);
   padding: 1rem;
   color: inherit;
 }
 
-.btn {
-  border-radius: 0.5rem;
-  background: var(--color-accent);
-  color: #ffffff;
-  padding: 0.5rem 0.75rem;
-  box-shadow: 0 0 0 rgba(0,0,0,0);
-  transition: background 0.2s ease, box-shadow 0.2s ease;
-}
-[data-theme="dark"] .btn {
-  background: var(--color-accent);
-  color: #ecfdf5;
-}
-
+.btn,
 .btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  border: 1px solid var(--color-border);
   border-radius: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  color: inherit;
-  border: 1px solid transparent;
-  transition: border-color 0.2s ease, background 0.2s ease, color 0.2s ease;
+  padding: 0.25rem 1rem;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--color-text);
 }
-[data-theme="dark"] .btn-ghost {
-  border-color: #3f3f46;
-  background: rgba(39, 39, 42, 0.6);
+.btn {
+  border-color: var(--color-primary);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+a.btn:hover {
+  color: var(--color-on-primary);
+}
+.btn:hover {
+  opacity: 0.88;
+}
+.btn-ghost:hover {
+  background: var(--color-fill);
+  color: var(--color-text);
+}
+.btn-ghost[aria-pressed="true"],
+.btn-ghost[aria-expanded="true"] {
+  background: var(--color-fill);
+}
+.btn:disabled,
+.btn-ghost:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.btn-danger {
+  border-color: var(--color-danger);
+  background: var(--color-danger);
+  color: var(--color-bg);
+}
+.btn-icon {
+  width: 2.75rem;
+  padding: 0;
+  flex: none;
+}
+.btn-quiet {
+  border-color: transparent;
 }
 
 .input,
 .select {
-  border: 1px solid var(--color-border);
+  border: 1px solid var(--color-field);
   border-radius: 0.5rem;
+  min-height: 2.75rem;
   padding: 0.5rem 0.75rem;
   width: 100%;
-  background: var(--color-surface);
+  background: var(--color-bg);
   color: inherit;
 }
-[data-theme="dark"] .input,
-[data-theme="dark"] .select {
-  background: #111113;
-  border-color: #3f3f46;
+
+/* Several short choices of which one is on. */
+.segmented {
+  display: inline-flex;
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: 0.5rem;
+}
+.segmented > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.625rem;
+  border-radius: 0.4375rem;
+}
+.segmented > button[aria-pressed="true"] {
+  background: var(--color-fill);
+}
+
+.progress {
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 0.125rem;
+  background: var(--color-fill);
+}
+.progress > div {
+  height: 100%;
+  background: var(--color-accent);
 }
 
 .table {
@@ -378,7 +846,7 @@
 body {
   background: var(--color-bg);
   color: var(--color-text);
-  transition: background 0.25s ease, color 0.25s ease;
+  font-family: "Hanken Grotesk", system-ui, sans-serif;
 }
 
 a {
@@ -386,22 +854,6 @@ a {
 }
 
 a:hover {
-  color: var(--color-link-hover);
-}
-
-nav a.active {
-  color: var(--color-accent);
-}
-
-[data-theme="dark"] nav a {
-  color: #d4d4d8;
-}
-
-[data-theme="dark"] nav a.active {
-  color: var(--color-accent);
-}
-
-[data-theme="dark"] nav a:hover {
   color: var(--color-link-hover);
 }
 
@@ -441,19 +893,6 @@ nav a.active {
 
 [data-theme="dark"] .bg-white\/95 {
   background-color: rgba(24, 24, 27, 0.92) !important;
-}
-
-[data-theme="dark"] .table tr:hover {
-  background-color: rgba(39, 39, 42, 0.35);
-}
-
-[data-theme="dark"] .table tbody tr {
-  border-color: #3f3f46;
-}
-
-[data-theme="dark"] .btn-ghost:hover {
-  border-color: #4b5563;
-  background: rgba(63, 63, 70, 0.7);
 }
 
 [data-theme="dark"] .store-badge {
