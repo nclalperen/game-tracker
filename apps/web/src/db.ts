@@ -120,6 +120,8 @@ export type DealView = {
   priceFinal: number | null;
   priceInitial: number | null;
   discountPercent: number | null;
+  /** When Steam gave the price above. Null without a price. */
+  priceFetchedISO: string | null;
   saleEndISO: string | null;
   valuePerHour: number | null;
   dealScore: number;
@@ -1417,19 +1419,35 @@ export async function addWishlistItem(draft: WishlistDraft): Promise<number> {
     final: draft.final ?? existing?.final ?? null,
     discountPercent: draft.discountPercent ?? existing?.discountPercent ?? null,
     saleEndISO: draft.saleEndISO ?? existing?.saleEndISO ?? null,
-    lastFetchedISO: now,
+    // Amounts that were there before keep their date, so an old price never looks like today's.
+    lastFetchedISO: draft.final == null && existing?.final != null ? existing.lastFetchedISO : now,
   });
   const id = await db.wishlists.put(item);
   notifyWishlistChanged();
   return id;
 }
 
-export async function removeWishlistItem(appid: number, source?: string): Promise<void> {
-  if (source) {
-    await db.wishlists.where("[source+appid]").equals([source, appid]).delete();
-  } else {
-    await db.wishlists.where("appid").equals(appid).delete();
-  }
+/** Returns the entries as they were, for `restoreWishlistItems`. */
+export async function removeWishlistItem(appid: number, source?: string): Promise<WishlistItem[]> {
+  const removed = await db.transaction("rw", db.wishlists, async () => {
+    const entries = source
+      ? db.wishlists.where("[source+appid]").equals([source, appid])
+      : db.wishlists.where("appid").equals(appid);
+    const items = await entries.toArray();
+    await entries.delete();
+    return items;
+  });
+  notifyWishlistChanged();
+  return removed;
+}
+
+/** Puts back what `removeWishlistItem` took, with its dates, notes and priority. An entry made meanwhile stays. */
+export async function restoreWishlistItems(items: WishlistItem[]): Promise<void> {
+  await db.transaction("rw", db.wishlists, async () => {
+    for (const item of items) {
+      if (!(await getWishlistItem(item.appid, item.source))) await db.wishlists.put(item);
+    }
+  });
   notifyWishlistChanged();
 }
 

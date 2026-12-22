@@ -218,7 +218,7 @@ export default function WishlistPage(): JSX.Element {
         </div>
       ) : groups.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-200 bg-white p-6 text-sm text-zinc-500 shadow-sm">
-          No wishlisted games yet. Import from Steam or add favourites from Explore and Deals.
+          No wishlisted games yet. Import from Steam or add favourites from Explore.
         </div>
       ) : (
         <div
@@ -244,12 +244,6 @@ export default function WishlistPage(): JSX.Element {
               {groups.map((group) => {
                 const deal = group.deal;
                 const discountPercent = deal?.discountPercent ?? null;
-                const lastFetched =
-                  group.items
-                    .map((item) => item.lastFetchedISO)
-                    .filter((value): value is string => Boolean(value))
-                    .sort()
-                    .pop() ?? null;
                 const hasManual = group.items.some((item) => item.source !== WISHLIST_SOURCE_STEAM);
                 const storeUrl =
                   group.appid > 0 ? `https://store.steampowered.com/app/${group.appid}/` : null;
@@ -291,7 +285,7 @@ export default function WishlistPage(): JSX.Element {
                         ? formatMoney(deal.valuePerHour, deal.currency)
                         : "—"}
                     </td>
-                    <td className="px-4 py-3 align-top">{formatDate(lastFetched)}</td>
+                    <td className="px-4 py-3 align-top">{formatDate(deal?.priceFetchedISO)}</td>
                     <td className="px-4 py-3 align-top">{computeSaleEndsInDays(deal?.saleEndISO)}</td>
                     <td className="px-4 py-3 align-top text-right">
                       <div className="flex justify-end gap-2">

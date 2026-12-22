@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import {
-  db,
   addWishlistItem,
   removeWishlistItem,
+  restoreWishlistItems,
   WISHLIST_SOURCE_USER,
+  withoutSteamAmounts,
   type DealView,
-  type SteamPriceRow,
+  type WishlistItem,
 } from "@/db";
-import { groupWishlist, scoreDealsTogether, toDealView } from "@/deals/derive";
+import { getDealView, listDealViews, scoreDealsTogether } from "@/deals/derive";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
-import type { Identity, LibraryItem } from "@tracker/core";
+
+const MAX_DEALS = 50;
 
 function formatSaleEnds(iso?: string | null): string {
   if (!iso) return "—";
@@ -30,6 +33,9 @@ export default function DealsPage(): JSX.Element {
   const [refreshToken, setRefreshToken] = useState(0);
   const [pendingWishlistAppIds, setPendingWishlistAppIds] = useState<Set<number>>(new Set());
 
+  // What was taken off the wishlist here. Its card stays until the page is left, so it can be put back.
+  const takenOff = useRef(new Map<number, { region: string; items: WishlistItem[] }>());
+
   const { manual: manualWishlistAppIds, all: allWishlistAppIds, refresh: refreshWishlist } =
     useWishlistSnapshot((message) => setError(message));
 
@@ -39,62 +45,15 @@ export default function DealsPage(): JSX.Element {
       setLoading(true);
       setError(null);
       try {
-        const [prices, wishlists] = await Promise.all([db.steamPrices.toArray(), db.wishlists.toArray()]);
+        const wished = await listDealViews();
+        const listed = new Set(wished.map((view) => view.appid));
+        const off = [...takenOff.current].filter(([appid]) => !listed.has(appid));
+        const kept = await Promise.all(off.map(([appid, { items }]) => getDealView(appid, items)));
         if (cancelled) return;
-        if (!prices.length && !wishlists.length) {
-          setDeals([]);
-          setLoading(false);
-          return;
-        }
-        const appIdSet = new Set<number>();
-        prices.forEach((price) => {
-          if (price.appid > 0) appIdSet.add(price.appid);
-        });
-        wishlists.forEach((item) => {
-          if (item.appid > 0) appIdSet.add(item.appid);
-        });
-        const appIds = Array.from(appIdSet);
-        const identities = appIds.length
-          ? await db.identities.where("appid").anyOf(appIds).toArray()
-          : [];
-        if (cancelled) return;
-        const identityByAppId = new Map<number, Identity>();
-        identities.forEach((identity) => {
-          if (identity.appid != null) {
-            identityByAppId.set(identity.appid, identity);
-          }
-        });
-        const identityIds = identities.map((identity) => identity.id);
-        const libraryRows = identityIds.length
-          ? await db.library.where("identityId").anyOf(identityIds).toArray()
-          : [];
-        if (cancelled) return;
-        const libraryByIdentityId = new Map<string, LibraryItem>();
-        libraryRows.forEach((row) => {
-          libraryByIdentityId.set(row.identityId, row);
-        });
-        const priceByAppId = new Map<number, SteamPriceRow>();
-        prices.forEach((price) => {
-          priceByAppId.set(price.appid, price);
-        });
-        const wishlistByAppId = groupWishlist(wishlists);
-        const viewMap = new Map<number, DealView>();
-        appIds.forEach((appid) => {
-          const identity = identityByAppId.get(appid) ?? null;
-          const library = identity ? libraryByIdentityId.get(identity.id) ?? null : null;
-          const price = priceByAppId.get(appid) ?? null;
-          const wishlist = wishlistByAppId.get(appid);
-          if (!price && !wishlist) return;
-          const view = toDealView(identity, library, price, wishlist);
-          if (!view.priceFinal && !view.discountPercent && !view.wishlist) return;
-          const existing = viewMap.get(appid);
-          if (!existing || view.dealScore > existing.dealScore) {
-            viewMap.set(appid, view);
-          }
-        });
-        const sorted = scoreDealsTogether(Array.from(viewMap.values()).filter((view) => !view.inLibrary))
+        const views = [...wished, ...kept].filter((view): view is DealView => Boolean(view && view.appid > 0 && !view.inLibrary));
+        const sorted = scoreDealsTogether(views)
           .sort((a, b) => b.dealScore - a.dealScore)
-          .slice(0, 50);
+          .filter((view, index) => index < MAX_DEALS || takenOff.current.has(view.appid));
         setDeals(sorted);
       } catch (err) {
         if (!cancelled) {
@@ -128,32 +87,37 @@ export default function DealsPage(): JSX.Element {
         next.add(appid);
         return next;
       });
+      const removedHere = takenOff.current.get(appid);
       try {
         if (manualWishlistAppIds.has(appid)) {
-          await removeWishlistItem(appid, WISHLIST_SOURCE_USER);
+          const region = await getSteamRegion();
+          const items = await removeWishlistItem(appid, WISHLIST_SOURCE_USER);
+          if (items.length) takenOff.current.set(appid, { region, items });
+        } else if (removedHere) {
+          const { region, items } = removedHere;
+          const restored = await saveForRegion(region, () => restoreWishlistItems(items));
+          // The amounts are from a region that was left meanwhile.
+          if (!restored) await restoreWishlistItems(items.map(withoutSteamAmounts));
+          takenOff.current.delete(appid);
         } else {
-          await addWishlistItem({
-            appid,
-            title: deal.title,
-            platform: deal.inLibrary ? "Steam" : null,
-            currency: deal.currency ?? null,
-            final: deal.priceFinal ?? null,
-            initial: deal.priceInitial ?? null,
-            discountPercent: deal.discountPercent ?? null,
-            saleEndISO: deal.saleEndISO ?? null,
-          });
+          await addWishlistItem({ appid, title: deal.title });
+        }
+        const view = await getDealView(appid, takenOff.current.get(appid)?.items);
+        if (view) {
+          setDeals((shown) => scoreDealsTogether(shown.map((other) => (other.appid === appid ? view : other))));
         }
       } catch (err) {
         const message =
           err instanceof Error ? err.message : typeof err === "string" ? err : "Wishlist update failed.";
         setError(message);
       } finally {
+        // First the label, then the button. A quick second press would otherwise do the same again.
+        await refreshWishlist();
         setPendingWishlistAppIds((prev) => {
           const next = new Set(prev);
           next.delete(appid);
           return next;
         });
-        void refreshWishlist();
       }
     },
     [manualWishlistAppIds, pendingWishlistAppIds, refreshWishlist],
@@ -165,8 +129,8 @@ export default function DealsPage(): JSX.Element {
         <div>
           <h1 className="text-2xl font-semibold text-zinc-900">Deals</h1>
           <p className="text-sm text-zinc-500">
-            Top discounts sourced from your library, Steam prices, and wishlist sync. Tap a deal to open the Steam
-            store or add it to your wishlist for later review.
+            The games on your wishlist that are not in your library, best deals first. Open one on Steam, or take it
+            off your wishlist here.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -197,7 +161,8 @@ export default function DealsPage(): JSX.Element {
         </div>
       ) : deals.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-zinc-200 bg-white p-6 text-center text-sm text-zinc-500 shadow-sm">
-          No deals detected yet. Import your Steam library or fetch latest prices to populate this list.
+          No deals yet. This page shows the games on your wishlist that are not in your library. Add some in Explore, or
+          import your Steam wishlist.
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
