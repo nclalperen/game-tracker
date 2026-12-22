@@ -19,6 +19,16 @@ async function awaitBudget() {
   nextAllowedAt = Date.now() + RATE_LIMIT_MS;
 }
 
+/**
+ * RAWG's score from 1 to 100: the Metacritic score it knows, or else what its players say. They rate from 1 to 5;
+ * `rating_top` is the rating most of them gave, not the highest one. Null without either. Rows saved by an older
+ * version hold a wrong `aggregatedScore`, so work the score out with this instead of reading that.
+ */
+export function rawgScoreOf({ metacriticScore, rating }: Pick<RawgGameCache, "metacriticScore" | "rating">): number | null {
+  const score = Math.round(metacriticScore || (rating ?? 0) * 20);
+  return score >= 1 && score <= 100 ? score : null;
+}
+
 let warnedMissingKey = false;
 
 export async function ensureRawgDetail(title: string): Promise<RawgGameCache | null> {
@@ -61,12 +71,6 @@ export async function ensureRawgDetail(title: string): Promise<RawgGameCache | n
       typeof detail.ratings_count === "number" && Number.isFinite(detail.ratings_count)
         ? detail.ratings_count
         : null;
-    let aggregatedScore: number | null = null;
-    if (metacriticScore != null) {
-      aggregatedScore = Math.round(metacriticScore);
-    } else if (rating != null && ratingTop != null && ratingTop > 0) {
-      aggregatedScore = Math.round((rating / ratingTop) * 100);
-    }
     const cacheEntry: RawgGameCache = {
       id: detail.id,
       slug: detail.slug,
@@ -87,7 +91,7 @@ export async function ensureRawgDetail(title: string): Promise<RawgGameCache | n
       rating,
       ratingTop,
       ratingsCount,
-      aggregatedScore,
+      aggregatedScore: rawgScoreOf({ metacriticScore, rating }),
       updatedAtISO: detail.updated || detail.updated_at || new Date().toISOString(),
     };
     await upsertRawgGame(cacheEntry);

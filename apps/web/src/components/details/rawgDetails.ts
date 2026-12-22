@@ -11,6 +11,7 @@ import {
   type RawgScreenshot,
 } from "@/db";
 import { getGame, getMovies, getScreenshots, RefusedRawgKeyError, searchByTitle } from "@/apis/rawg";
+import { rawgScoreOf } from "@/data/rawgCache";
 import { isMissingKeyError } from "@/state/apiKeys";
 import type { RawgStatus } from "./types";
 
@@ -133,6 +134,8 @@ function mapRawgDetail(detail: any, fallbackTitle: string): RawgGameCache {
           }))
           .filter((s: any) => s.id && s.name)
       : [];
+  const metacriticScore = typeof detail?.metacritic === "number" ? detail.metacritic : null;
+  const rating = typeof detail?.rating === "number" ? detail.rating : null;
   return {
     id: detail?.id,
     slug: detail?.slug ?? titleKey,
@@ -150,16 +153,11 @@ function mapRawgDetail(detail: any, fallbackTitle: string): RawgGameCache {
     esrb: detail?.esrb_rating?.name ?? null,
     playtimeHours: typeof detail?.playtime === "number" ? detail.playtime : null,
     screenshotsCount: detail?.screenshots_count ?? null,
-    metacriticScore: typeof detail?.metacritic === "number" ? detail.metacritic : null,
-    rating: typeof detail?.rating === "number" ? detail.rating : null,
+    metacriticScore,
+    rating,
     ratingTop: typeof detail?.rating_top === "number" ? detail.rating_top : null,
     ratingsCount: typeof detail?.ratings_count === "number" ? detail.ratings_count : null,
-    aggregatedScore:
-      typeof detail?.metacritic === "number"
-        ? Math.round(detail.metacritic)
-        : typeof detail?.rating === "number" && typeof detail?.rating_top === "number" && detail.rating_top > 0
-          ? Math.round((detail.rating / detail.rating_top) * 100)
-          : null,
+    aggregatedScore: rawgScoreOf({ metacriticScore, rating }),
     rawgScore: typeof detail?.score === "number" ? detail.score : null,
     released: detail?.released ?? null,
     updatedAtISO: new Date().toISOString(),
