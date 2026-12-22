@@ -2,19 +2,13 @@ import type { LibraryItem, Status } from "@tracker/core";
 import { db, getSetting, setSetting, upsertSteamAchievementsRow } from "@/db";
 import { fetchSteamPrice } from "@/desktop/bridge";
 import { ensureSteamId, getOwnedGames, getPlayerAchievements, getRecentlyPlayed } from "@/desktop/steamBridge";
+import { getSteamRegion } from "@/state/steamRegion";
 import { resetSteamUser } from "./detailsModule";
 import { hoursToBeat, type Row } from "./rows";
 
-const FALLBACK_REGIONS = ["us", "gb", "eu", "de", "fr", "tr", "jp", "au"];
-
-/** The current Steam price, first in the person's own region and then in the fallback ones. */
+/** The current Steam price in the person's own region. */
 export async function findSteamPrice(appid: number): Promise<{ price: number; currency: string } | null> {
-  const own = (localStorage.getItem("steam_cc") || "us").toLowerCase();
-  for (const region of new Set([own, ...FALLBACK_REGIONS])) {
-    const result = await fetchSteamPrice(appid, region).catch(() => null);
-    if (result) return result;
-  }
-  return null;
+  return fetchSteamPrice(appid, await getSteamRegion()).catch(() => null);
 }
 
 function nextStatus(current: Status, playedMin: number, finished: boolean): Status {

@@ -578,9 +578,13 @@ pub async fn steam_get_app_details(appid: u32) -> Result<AppDetails, CommandErro
 }
 
 #[tauri::command]
-pub async fn steam_get_price(appid: u32) -> Result<Option<SteamStorePrice>, CommandError> {
+pub async fn steam_get_price(
+  appid: u32,
+  region: String,
+  fresh: bool,
+) -> Result<Option<SteamStorePrice>, CommandError> {
   run_blocking(move || {
-    steam::get_price(appid).map_err(CommandError::from)
+    steam::get_price(appid, &region, fresh).map_err(CommandError::from)
   })
   .await
 }

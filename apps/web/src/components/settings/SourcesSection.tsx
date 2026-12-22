@@ -1,15 +1,19 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { db } from "@/db";
+import { db, getSteamPriceRow, notifyWishlistChanged, upsertSteamPriceRow } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
-import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
-import { useKeyStatuses } from "@/state/apiKeys";
-import { useEnrichmentRunner } from "@/state/enrichmentRunner";
+import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
+import { getPrice } from "@/desktop/steamBridge";
+import { getKeyStatuses, isMissingKeyError, MissingKeyError, useKeyStatuses } from "@/state/apiKeys";
+import {
+  fillMissingPrice,
+  isOpenCriticRefusal,
+  useEnrichmentRunner,
+} from "@/state/enrichmentRunner";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
-
-const PRICE_FALLBACK_REGIONS = ["us", "gb", "eu", "de", "fr", "tr", "jp", "au"];
 
 function useLocalFlag(key: string) {
   const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === "1");
@@ -42,34 +46,54 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
   return updated;
 }
 
-async function findSteamPrice(appid: number, region: string) {
-  for (const candidate of [region, ...PRICE_FALLBACK_REGIONS.filter((code) => code !== region)]) {
-    const result = await fetchSteamPrice(appid, candidate).catch(() => null);
-    if (result) return result;
-  }
-  return null;
+/** Every library game, then the wishlist games that are not in the library. */
+async function gamesToPrice(): Promise<{ appid?: number | null; libraryId?: string }[]> {
+  const rows = await db.library.toArray();
+  const identities = await db.identities.bulkGet(rows.map((row) => row.identityId));
+  const games = rows.map((row, index) => ({ appid: identities[index]?.appid, libraryId: row.id }));
+  const owned = new Set(games.map((game) => game.appid));
+  const wished = new Set((await db.wishlists.toArray()).map((item) => item.appid));
+  return [...games, ...[...wished].filter((appid) => appid > 0 && !owned.has(appid)).map((appid) => ({ appid }))];
 }
 
 async function updatePrices(onProgress: Progress): Promise<number> {
-  const region = (localStorage.getItem("steam_cc") || "us").toLowerCase();
-  const rows = await db.library.toArray();
+  const games = await gamesToPrice();
   let updated = 0;
-  for (const [index, row] of rows.entries()) {
-    onProgress(index + 1, rows.length);
-    const identity = await db.identities.get(row.identityId);
-    if (!identity?.appid) continue;
-    const result = await findSteamPrice(identity.appid, region);
-    if (!result) continue;
-    await db.library.update(row.id, { price: result.price, currencyCode: result.currency });
-    updated++;
+  let lastError: unknown = null;
+  for (const [index, { appid, libraryId }] of games.entries()) {
+    onProgress(index + 1, games.length);
+    if (!appid) continue;
+    // Read for each game, because the region can be changed while this runs.
+    const region = await getSteamRegion();
+    try {
+      const price = await getPrice(appid, region, { fresh: true });
+      if (!price) continue;
+      const { currency, initial, final, discountPercent, lastFetchedISO } = price;
+      const saved = await saveForRegion(region, async () => {
+        const amounts = { currency, initial, final, discountPercent, lastFetchedISO };
+        await db.wishlists.where("appid").equals(appid).modify(amounts);
+        // A saved Steam price is shown before the wishlist's own. Adding one for a game that is only
+        // on the wishlist would hide the prices of later wishlist syncs, and keep the game in Deals.
+        if (libraryId || (await getSteamPriceRow(appid))) await upsertSteamPriceRow({ appid, ...amounts });
+        if (libraryId) await fillMissingPrice(libraryId, final / 100, currency);
+      });
+      if (saved) updated++;
+    } catch (error) {
+      console.error("Price update failed for", appid, error);
+      lastError = error;
+    }
   }
+  if (updated) notifyWishlistChanged();
+  if (lastError && !updated) throw new Error("Steam could not be reached. Check your internet connection and try again.");
   return updated;
 }
 
 async function updateCriticScores(onProgress: Progress): Promise<number> {
+  if (!(await getKeyStatuses()).opencritic.set) throw new MissingKeyError("opencritic");
   const rows = await db.library.toArray();
   let updated = 0;
   let lastError: unknown = null;
+  let refused = false;
   for (const [index, row] of rows.entries()) {
     onProgress(index + 1, rows.length);
     try {
@@ -80,10 +104,16 @@ async function updateCriticScores(onProgress: Progress): Promise<number> {
       await db.library.update(row.id, { ocScore: score });
       updated++;
     } catch (error) {
+      if (isMissingKeyError(error)) throw new MissingKeyError("opencritic");
+      if (isOpenCriticRefusal(error)) {
+        refused = true;
+        break;
+      }
       console.error("OpenCritic update failed for", row.id, error);
       lastError = error;
     }
   }
+  if (refused) throw new Error("OpenCritic refused your key, so the update stopped. Check the key in Keys and data.");
   if (lastError && !updated) throw new Error("OpenCritic could not be reached. Check your key and connection.");
   return updated;
 }
@@ -164,7 +194,7 @@ function UpdateAllCard({ openCritic }: { openCritic: boolean }) {
     });
 
   return (
-    <SettingsCard title="Update every game" description="Looks up each game in your library again. A big library takes a while.">
+    <SettingsCard title="Update every game" description="Looks up each game in your library again. Steam prices are also updated for your wishlist. Many games take a while.">
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
@@ -191,6 +221,12 @@ function UpdateAllCard({ openCritic }: { openCritic: boolean }) {
           Update critic scores
         </button>
       </div>
+      {!hltb ? (
+        <p className="text-sm text-zinc-600">
+          To update play times, switch on HowLongToBeat above, under Where game info comes from.
+        </p>
+      ) : null}
+      <p className="text-sm text-zinc-600">Prices you entered stay as they are. Only games without one get the Steam price.</p>
       {!isTauri ? <p className="text-sm text-zinc-600">Prices and critic scores need the desktop app.</p> : null}
       <StatusLine status={busy && progress ? { tone: "busy", text: progress } : status} />
     </SettingsCard>

@@ -8,6 +8,7 @@ import {
   replaceSteamRecentRows,
   setSetting,
   upsertWishlist,
+  withoutSteamAmounts,
   type EnrichStatus,
   type SteamOwnedRow,
   type SteamRecentRow,
@@ -18,6 +19,7 @@ import {
   type EnrichRow,
   type RunnerSnapshot,
 } from "@/state/enrichmentRunner";
+import { getSteamRegion, saveForRegion, setSteamRegion as saveSteamRegion } from "@/state/steamRegion";
 import { isTauri } from "@/desktop/bridge";
 import {
   ensureSteamId,
@@ -158,14 +160,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     (async () => {
       try {
-        const [storedId, storedRegion, storedLang] = await Promise.all([
+        const [storedId, region, storedLang] = await Promise.all([
           getSetting<string>("steam.myId"),
-          getSetting<string>("steam.region"),
+          getSteamRegion(),
           getSetting<string>("steam.lang"),
         ]);
         if (cancelled) return;
         setSteamId(storedId ?? null);
-        const region = (storedRegion || localStorage.getItem("steam_cc") || "us").toLowerCase();
         const language = (storedLang || localStorage.getItem("steam_lang") || "en").toLowerCase();
         setSteamRegion(region);
         setSteamLanguage(language);
@@ -256,10 +257,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       const region = (steamRegion || "us").toLowerCase();
       const language = (steamLanguage || "en").toLowerCase();
       await Promise.all([
-        setSetting("steam.region", region),
+        saveSteamRegion(region),
         setSetting("steam.lang", language),
       ]);
-      localStorage.setItem("steam_cc", region);
       localStorage.setItem("steam_lang", language);
       updateWishlistSync("Fetching Steam wishlist…");
       const wishlistRows = await getSteamWishlist(normalizedId, region, language);
@@ -288,7 +288,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           lastFetchedISO: timestamp,
         };
       });
-      await upsertWishlist(items);
+      const saved = await saveForRegion(region, () => upsertWishlist(items));
+      // The region was changed during the sync: keep the games, but not the other region's prices.
+      if (!saved) await upsertWishlist(items.map(withoutSteamAmounts));
       updateWishlistSync("Wishlist saved.", { current: items.length, total: items.length });
       setWishlistSummary({
         count: items.length,
@@ -507,11 +509,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Enrichment already running. Pause or halt it first.");
       return;
     }
-    const region = steamRegion.toLowerCase();
-    start(pendingEnrichRows, { region });
+    start(pendingEnrichRows);
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
-  }, [pendingEnrichRows, snapshot.sessionId, start, steamRegion]);
+  }, [pendingEnrichRows, snapshot.sessionId, start]);
 
   const merged = useMemo(
     () => (step === "review" && preview ? mergePreview(preview, ownGames, leftOut, useFileValues) : null),

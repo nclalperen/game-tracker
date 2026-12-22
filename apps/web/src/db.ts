@@ -240,9 +240,11 @@ export type SteamAppRow = {
 export type SteamPriceRow = {
   appid: number;
   currency: string;
-  initial: number;
+  /** Hundredths, as Steam counts them: 499 is 4.99. `initial` is null when only the final price is known. */
+  initial: number | null;
   final: number;
-  discountPercent: number;
+  /** Null when unknown. 0 means Steam said there is no sale. */
+  discountPercent: number | null;
   lastFetchedISO: string;
 };
 
@@ -762,6 +764,34 @@ class GTDb extends Dexie {
 }
 
 export const db = new GTDb();
+
+const STEAM_PRICES_IN_CENTS_KEY = "steamPrices.inCents";
+
+/**
+ * Older versions saved some Steam prices in cents and others in whole units, and the rows look
+ * alike. The "Wishlist" button in Deals copied them onto the wishlist too. They can be fetched
+ * again, so all of them go, once, before the app reads any. Wishlist games stay. The marker
+ * sits in `settings`, so a backup from an older version brings its rows back without it.
+ */
+db.on(
+  "ready",
+  async () => {
+    try {
+      await db.transaction("rw", db.settings, db.steamPrices, db.wishlists, async () => {
+        if (await db.settings.get(STEAM_PRICES_IN_CENTS_KEY)) return;
+        await db.steamPrices.clear();
+        await db.wishlists.toCollection().modify((item, ref) => {
+          ref.value = withoutSteamAmounts(item);
+        });
+        await db.settings.put({ key: STEAM_PRICES_IN_CENTS_KEY, value: true });
+      });
+    } catch (error) {
+      // The rest of the data must still open. The next start tries again.
+      console.error("Could not clear old Steam prices", error);
+    }
+  },
+  true,
+);
 
 const PERF_LOG_THRESHOLD_MS = 20;
 let perfLogEnabled = false;
@@ -1310,9 +1340,15 @@ export async function upsertWishlist(items: WishlistItem[], source = WISHLIST_SO
   notifyWishlistChanged();
 }
 
-function notifyWishlistChanged() {
+/** The same entry without anything Steam said about its price. */
+export function withoutSteamAmounts(item: WishlistItem): WishlistItem {
+  return { ...item, currency: null, initial: null, final: null, discountPercent: null, saleEndISO: null };
+}
+
+export function notifyWishlistChanged() {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event("gt:wishlist-updated"));
+    // Listeners read the wishlist again. Inside a transaction they would become part of it.
+    Dexie.ignoreTransaction(() => window.dispatchEvent(new Event("gt:wishlist-updated")));
   }
 }
 

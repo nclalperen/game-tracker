@@ -187,3 +187,35 @@ test("price and priceTRY stay equal, whichever one is written", async ({ page })
     cleared: [null, null],
   });
 });
+
+test("Steam prices from an older version are thrown away once, and new ones stay", async ({ page }) => {
+  const row = { currency: "USD", initial: 20, final: 20, discountPercent: 0, lastFetchedISO: new Date().toISOString() };
+  await createOldDatabase(
+    page,
+    16,
+    [
+      ...v15With({
+        identities: [{ id: "a", title: "Old Game", platform: "PC", appid: 10 }],
+        library: [{ id: "l", identityId: "a", status: "Owned", price: 12.5, priceTRY: 12.5, currencyCode: "EUR" }],
+        settings: [{ key: "steam.region", value: "jp" }],
+        steamPrices: [{ appid: 10, ...row }],
+        steamNews: [{ appid: 10, items: [], lastFetchedISO: row.lastFetchedISO }],
+      }),
+      { name: "apiKeys", keyPath: "name" },
+    ],
+  );
+  await openApp(page);
+  const first = await dumpStores(page);
+  expect(first.steamPrices).toEqual([]);
+  expect(first.steamNews).toHaveLength(1);
+  expect(first.library).toMatchObject([{ id: "l", price: 12.5, currencyCode: "EUR" }]);
+  expect(first.settings).toContainEqual({ key: "steam.region", value: "jp" });
+
+  await page.evaluate(async (price) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.steamPrices.put(price);
+  }, { appid: 20, ...row, initial: 2000, final: 2000 });
+  await page.reload();
+  await openApp(page);
+  expect((await dumpStores(page)).steamPrices).toMatchObject([{ appid: 20, final: 2000 }]);
+});

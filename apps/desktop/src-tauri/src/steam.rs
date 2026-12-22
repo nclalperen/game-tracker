@@ -20,6 +20,7 @@ use crate::{error::CommandError, secrets::{self, Provider}, vdf};
 const USER_AGENT: &str = "GameTracker/Steam (+https://tracker.local)";
 const API_HOST: &str = "api.steampowered.com";
 const STORE_HOST: &str = "store.steampowered.com";
+const STORE_URL: &str = "https://store.steampowered.com";
 
 const TTL_PROFILE: Duration = Duration::from_secs(24 * 60 * 60);
 const TTL_OWNED: Duration = Duration::from_secs(24 * 60 * 60);
@@ -250,7 +251,9 @@ fn iso_now() -> String {
 }
 
 fn data_root() -> SteamResult<PathBuf> {
-  let mut dir = dirs::data_dir().ok_or_else(|| SteamError::Cache("Unable to determine data directory".into()))?;
+  // Tests stay out of the folder the installed app uses.
+  let base = if cfg!(test) { Some(env::temp_dir()) } else { dirs::data_dir() };
+  let mut dir = base.ok_or_else(|| SteamError::Cache("Unable to determine data directory".into()))?;
   dir.push("GameTracker");
   fs::create_dir_all(&dir)?;
   Ok(dir)
@@ -527,10 +530,10 @@ fn map_wishlist_api_item(item: &Value, fallback_currency: &str) -> Option<Wishli
   })
 }
 
-fn store_get(path: &str, query: &[(&str, String)]) -> SteamResult<Value> {
+fn store_get(base: &str, path: &str, query: &[(&str, String)]) -> SteamResult<Value> {
   throttle(STORE_HOST);
   let response = CLIENT
-    .get(format!("https://{STORE_HOST}/{path}"))
+    .get(format!("{base}/{path}"))
     .query(query)
     .send()?
     .error_for_status()?;
@@ -779,8 +782,14 @@ pub fn get_recently_played_games(steamid: &str) -> SteamResult<Vec<RecentGame>> 
   Ok(games)
 }
 
-fn fetch_store_payload(appid: u32, cc: &str, lang: &str) -> SteamResult<(Option<AppDetails>, Option<Price>)> {
+fn fetch_store_payload(
+  base: &str,
+  appid: u32,
+  cc: &str,
+  lang: &str,
+) -> SteamResult<(Option<AppDetails>, Option<Price>)> {
   let payload = store_get(
+    base,
     "api/appdetails",
     &[
       ("appids", appid.to_string()),
@@ -893,27 +902,41 @@ pub fn get_app_details(appid: u32) -> SteamResult<Option<AppDetails>> {
     return Ok(Some(details));
   }
 
-  let (details, price) = fetch_store_payload(appid, &cc, &lang)?;
+  let (details, price) = fetch_store_payload(STORE_URL, appid, &cc, &lang)?;
   if let Some(details) = &details {
     write_cache(&cache_name, details)?;
   }
-  if let Some(price) = price {
-    let price_cache = format!("steam_price_{appid}_{cc}_{lang}.json");
-    let _ = write_cache(&price_cache, &price);
+  if price.is_some() {
+    let _ = write_cache(&price_cache_name(appid, &cc), &price);
   }
   Ok(details)
 }
 
-pub fn get_price(appid: u32) -> SteamResult<Option<Price>> {
-  let cc = steam_cc();
-  let lang = steam_lang();
-  let cache_name = format!("steam_price_{appid}_{cc}_{lang}.json");
-  if let Some(price) = read_cache(&cache_name, TTL_PRICE)? {
-    return Ok(Some(price));
+/// Not `steam_price_...`: files with that name are from versions that always asked for one region.
+fn price_cache_name(appid: u32, cc: &str) -> String {
+  format!("steam_store_price_{appid}_{cc}.json")
+}
+
+/// The price in one region. `fresh` asks Steam even if a price is cached, but a game known
+/// to be free is left alone until the cache runs out.
+pub fn get_price(appid: u32, region: &str, fresh: bool) -> SteamResult<Option<Price>> {
+  get_price_from(STORE_URL, appid, region, fresh)
+}
+
+fn get_price_from(base: &str, appid: u32, region: &str, fresh: bool) -> SteamResult<Option<Price>> {
+  let region = region.trim().to_lowercase();
+  let cc = if region.is_empty() { steam_cc() } else { region };
+  let cache_name = price_cache_name(appid, &cc);
+  // The file of a free game holds `null`.
+  match read_cache::<Option<Price>>(&cache_name, TTL_PRICE)? {
+    Some(None) => return Ok(None),
+    Some(price) if !fresh => return Ok(price),
+    _ => {}
   }
-  let (_, price) = fetch_store_payload(appid, &cc, &lang)?;
-  if let Some(price) = &price {
-    write_cache(&cache_name, price)?;
+  let (details, price) = fetch_store_payload(base, appid, &cc, &steam_lang())?;
+  // Other games without a price may be about to get one, so only free ones are remembered.
+  if price.is_some() || details.is_some_and(|details| details.is_free) {
+    write_cache(&cache_name, &price)?;
   }
   Ok(price)
 }
@@ -1511,7 +1534,88 @@ mod tests {
     }
   }
 
+  use crate::test_server::serve;
   use serde_json::json;
+
+  /// Steam's answer for one game. `price` is in hundredths.
+  fn store_answer(appid: u32, is_free: bool, price: Option<(&str, i32)>) -> (&'static str, Value) {
+    let mut data = json!({ "name": "Game", "is_free": is_free });
+    if let Some((currency, amount)) = price {
+      data["price_overview"] =
+        json!({ "currency": currency, "initial": amount * 4, "final": amount, "discount_percent": 75 });
+    }
+    ("200 OK", json!({ appid.to_string(): { "success": true, "data": data } }))
+  }
+
+  /// Removes what an earlier run left in the cache and returns the file's path.
+  fn no_price_cached(appid: u32, cc: &str) -> PathBuf {
+    let path = cache_path(&price_cache_name(appid, cc)).unwrap();
+    let _ = fs::remove_file(&path);
+    path
+  }
+
+  #[test]
+  fn a_price_is_asked_for_and_cached_per_region() {
+    const APP: u32 = 4_000_000_001;
+    let turkey = no_price_cached(APP, "tr");
+    no_price_cached(APP, "jp");
+    assert!(turkey.ends_with("steam_store_price_4000000001_tr.json"), "{turkey:?}");
+    // What versions that only knew the US price left behind.
+    let old = json!({ "appid": APP, "currency": "USD", "initial": 1999, "final_": 499,
+      "discount_percent": 75, "last_fetched_iso": iso_now() });
+    for cc in ["us", "tr"] {
+      write_cache(&format!("steam_price_{APP}_{cc}_en.json"), &old).unwrap();
+    }
+
+    let (base, requests) = serve(vec![
+      store_answer(APP, false, Some(("USD", 237))),
+      store_answer(APP, false, Some(("JPY", 57500))),
+      store_answer(APP, false, Some(("USD", 948))),
+    ]);
+    let price = |region: &str, fresh| {
+      get_price_from(&base, APP, region, fresh).unwrap().map(|p| (p.currency, p.final_, p.discount_percent))
+    };
+    let usd = |amount| Some(("USD".to_string(), amount, 75));
+    let yen = Some(("JPY".to_string(), 57500, 75));
+    assert_eq!(price("tr", false), usd(237));
+    assert_eq!(price("jp", false), yen);
+    // Both are cached now, each for its own region.
+    assert_eq!(price(" TR ", false), usd(237));
+    assert_eq!(price("jp", false), yen);
+    assert_eq!(price("tr", true), usd(948));
+    assert_eq!(price("tr", false), usd(948));
+
+    let asked: Vec<_> = requests.try_iter().map(|r| r.path().to_string()).collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    for (path, cc) in asked.iter().zip(["tr", "jp", "tr"]) {
+      assert!(path.contains("appids=4000000001") && path.contains(&format!("cc={cc}&")), "{path}");
+    }
+  }
+
+  #[test]
+  fn a_free_game_is_asked_about_once() {
+    const APP: u32 = 4_000_000_002;
+    no_price_cached(APP, "tr");
+    let (base, requests) = serve(vec![store_answer(APP, true, None), store_answer(APP, true, None)]);
+    for fresh in [true, true, false] {
+      assert!(get_price_from(&base, APP, "tr", fresh).unwrap().is_none());
+    }
+    assert_eq!(requests.try_iter().count(), 1);
+  }
+
+  #[test]
+  fn a_game_that_has_no_price_yet_is_asked_about_again() {
+    const APP: u32 = 4_000_000_003;
+    no_price_cached(APP, "tr");
+    let (base, requests) = serve(vec![
+      store_answer(APP, false, None),
+      ("200 OK", json!({ APP.to_string(): { "success": false } })),
+      store_answer(APP, false, Some(("USD", 1349))),
+    ]);
+    let price = || get_price_from(&base, APP, "tr", false).unwrap().map(|p| p.final_);
+    assert_eq!([price(), price(), price()], [None, None, Some(1349)]);
+    assert_eq!(requests.try_iter().count(), 3);
+  }
 
   const LIBRARIES: &str = r#"
 "libraryfolders"

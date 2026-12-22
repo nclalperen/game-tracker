@@ -132,23 +132,31 @@ export function KeyForm({ provider, onSaved }: { provider: KeyName; onSaved?: (m
 /**
  * Asks for a missing key on the page that needs it. Show it when a call fails
  * with `isMissingKeyError(error)`, and reload the page's data in `onSaved`.
+ * Set `refused` when there is a saved key but the service turned it away.
  */
 export default function KeyPrompt({
   provider,
   title,
   description,
+  refused = false,
   onSaved,
 }: {
   provider: KeyName;
   title?: string;
   description?: string;
+  refused?: boolean;
   onSaved?: () => void;
 }) {
   const { label, use, url, site } = KEY_PROVIDERS[provider];
   return (
-    <section className="card max-w-3xl space-y-4 !p-6" aria-label={`Add a ${label} key`}>
+    <section className="card max-w-3xl space-y-4 !p-6" aria-label={refused ? `Replace the ${label} key` : `Add a ${label} key`}>
       <div className="space-y-1">
-        <h2 className="text-xl font-semibold">{title ?? `Add your ${label} key`}</h2>
+        <h2 className="text-xl font-semibold">{title ?? (refused ? `Replace your ${label} key` : `Add your ${label} key`)}</h2>
+        {refused ? (
+          <p role="alert" className="text-sm text-rose-700 [[data-theme=dark]_&]:text-rose-400">
+            {label} didn't accept the saved key. Add a new one.
+          </p>
+        ) : null}
         <p className="text-sm text-zinc-600">{description ?? `Used for: ${use.toLowerCase()}.`}</p>
       </div>
       {canStoreKey(provider) ? (
