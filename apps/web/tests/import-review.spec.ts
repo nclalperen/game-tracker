@@ -1273,10 +1273,10 @@ test("what was picked is filled in for the next file, marked, and forgotten when
   await expect(listed(page, "Words in the file")).toHaveCount(6);
   expect(await wordLines(page)).toEqual([
     'Status "on_hold": 1 row, your earlier choice. [Abandoned]',
-    'Status "Shelved": 1 row, new games get Backlog. [Not sure]',
     'Currency "kr", as in "9 kr": 1 price, your earlier choice. [Swedish Krona (SEK)]',
-    'Currency "€", as in "€8": 1 price. [Euro (EUR)]',
     'Status "COMPLETE": 1 row, your earlier choice, new games get Backlog. [Not sure]',
+    'Status "Shelved": 1 row, new games get Backlog. [Not sure]',
+    'Currency "€", as in "€8": 1 price. [Euro (EUR)]',
     'Status "Beaten": 1 row. [Beaten]',
   ]);
   await expect(page.getByText("3 are set as you chose last time.")).toBeVisible();
@@ -1285,8 +1285,8 @@ test("what was picked is filled in for the next file, marked, and forgotten when
   await expect(page.getByText("1 is set as you chose last time.")).toBeVisible();
   expect((await wordLines(page)).slice(0, 3)).toEqual([
     'Status "on_hold": 1 row, new games get Backlog. [Not sure]',
-    'Status "Shelved": 1 row, new games get Backlog. [Not sure]',
     'Currency "kr", as in "9 kr": 1 price. [Norwegian Krone (NOK)]',
+    'Status "COMPLETE": 1 row, your earlier choice, new games get Backlog. [Not sure]',
   ]);
   const shown = await readTable(page);
   expect(shown.map((row) => row[2])).toEqual(["Backlog", "Backlog", "Backlog", "Beaten"]);
@@ -1306,4 +1306,22 @@ test("what was picked is filled in for the next file, marked, and forgotten when
   await expect(page.getByText("chose last time")).toHaveCount(0);
   await finish(page);
   expect(await kept()).toEqual({ "currencyCode kr": "NOK", "status complete": "not sure" });
+});
+
+test("words with an earlier choice stand first, and are counted apart from the unknown ones", async ({ page }) => {
+  await chooseFile(page, "Title,Status\nA,Complete");
+  await next(page);
+  await menu(page, 'Status "Complete"').selectOption("Owned");
+  await finish(page);
+  await chooseFile(page, `Title,Status\n${Array.from({ length: 12 }, (_, at) => `G${at},My word ${at}`).join("\n")}\nZ,Complete\nY,Beaten`);
+  await next(page);
+  const first = listed(page, "Words in the file").first();
+  await expect(first).toContainText('Status "Complete": 1 row, your earlier choice.');
+  await expect(
+    page.getByText('Of the words in your file, 1 is set as you chose last time. The app doesn\'t know 12 other words. Pick what they mean, or leave them at "Not sure". The words it knows follow, filled in.', { exact: true }),
+  ).toBeVisible();
+  // Changed, it is no longer an earlier choice, but the line stays where it is.
+  await menu(page, 'Status "Complete"').selectOption("Beaten");
+  await expect(first).toContainText('Status "Complete": 1 row.');
+  await expect(page.getByText("chose last time")).toHaveCount(0);
 });

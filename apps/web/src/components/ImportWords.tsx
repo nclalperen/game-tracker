@@ -58,7 +58,8 @@ export default function ImportWords({
   keepsOwn: boolean;
 }) {
   if (!words.length) return null;
-  const unknown = words.filter(({ reads }) => reads === NOT_SURE).length;
+  const rest = words.filter(({ key }) => !earlier.has(key));
+  const unknown = rest.filter(({ reads }) => reads === NOT_SURE).length;
 
   const describeUnsure = ({ field, rowIds, inColumn }: FileWord): string => {
     if (field === "status") {
@@ -76,12 +77,10 @@ export default function ImportWords({
   };
 
   const intro = [
-    unknown === 1 ? `The app doesn't know 1 word of your file. Pick what it means, or leave it at "Not sure".` : "",
-    unknown > 1 ? `The app doesn't know ${unknown} words of your file. Pick what they mean, or leave them at "Not sure".` : "",
-    earlier.size
-      ? `${earlier.size}${unknown ? "" : earlier.size === 1 ? " word" : " words"} ${earlier.size === 1 ? "is" : "are"} set as you chose last time.`
-      : "",
-    unknown === words.length ? "" : unknown ? "The words it knows follow, filled in." : "The status and currency words of your file follow, filled in.",
+    earlier.size ? `Of the words in your file, ${earlier.size} ${earlier.size === 1 ? "is" : "are"} set as you chose last time.` : "",
+    unknown === 1 ? `The app doesn't know 1 ${earlier.size ? "other word" : "word of your file"}. Pick what it means, or leave it at "Not sure".` : "",
+    unknown > 1 ? `The app doesn't know ${unknown} ${earlier.size ? "other words" : "words of your file"}. Pick what they mean, or leave them at "Not sure".` : "",
+    unknown === rest.length ? "" : earlier.size && !unknown ? "The words the app knows follow, filled in." : unknown ? "The words it knows follow, filled in." : "The status and currency words of your file follow, filled in.",
     keepsOwn ? `Games you already have keep what you have, unless you tick "Use the file's values" below.` : "",
   ];
 

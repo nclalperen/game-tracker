@@ -696,8 +696,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     const { library, merge } = preview;
     const rows = { library, statusUnknown: merge.statusUnknown ?? new Set<string>() };
     const { library: pickedLibrary, statusUnknown } = applyPicks(rows, words, meanings, priceCurrency);
-    return { ...preview, library: pickedLibrary, merge: { ...merge, statusUnknown } };
-  }, [preview, words, meanings, priceCurrency]);
+    // Those with an earlier choice first, also once it is changed, so that no line jumps.
+    const isEarlier = ({ key }: FileWord) => Number(earlier.has(key));
+    const ordered = [...words].sort((a, b) => isEarlier(b) - isEarlier(a));
+    return { ...preview, words: ordered, library: pickedLibrary, merge: { ...merge, statusUnknown } };
+  }, [preview, words, earlier, meanings, priceCurrency]);
   const pickWord = useCallback(
     (key: string, meaning: string) => {
       // What is being written is what was shown.
