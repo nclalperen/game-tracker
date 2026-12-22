@@ -766,24 +766,39 @@ class GTDb extends Dexie {
 export const db = new GTDb();
 
 const STEAM_PRICES_IN_CENTS_KEY = "steamPrices.inCents";
+const EUROZONE_IN_EUROS_KEY = "steamPrices.eurozoneInEuros";
+
+/** Older versions got US prices for the region Eurozone. */
+async function isEurozone(): Promise<boolean> {
+  const region = (await db.settings.get("steam.region"))?.value || localStorage.getItem("steam_cc");
+  return String(region ?? "").toLowerCase() === "eu";
+}
 
 /**
  * Older versions saved some Steam prices in cents and others in whole units, and the rows look
  * alike. The "Wishlist" button in Deals copied them onto the wishlist too. They can be fetched
- * again, so all of them go, once, before the app reads any. Wishlist games stay. The marker
- * sits in `settings`, so a backup from an older version brings its rows back without it.
+ * again, so all of them go, once, before the app reads any. Wishlist games stay. The same goes
+ * for the dollars that the region Eurozone used to get. What was paid is never touched. The markers
+ * sit in `settings`, so a backup from an older version brings its rows back without them.
  */
 db.on(
   "ready",
   async () => {
     try {
       await db.transaction("rw", db.settings, db.steamPrices, db.wishlists, async () => {
-        if (await db.settings.get(STEAM_PRICES_IN_CENTS_KEY)) return;
-        await db.steamPrices.clear();
-        await db.wishlists.toCollection().modify((item, ref) => {
-          ref.value = withoutSteamAmounts(item);
-        });
-        await db.settings.put({ key: STEAM_PRICES_IN_CENTS_KEY, value: true });
+        const inCents = await db.settings.get(STEAM_PRICES_IN_CENTS_KEY);
+        const inEuros = await db.settings.get(EUROZONE_IN_EUROS_KEY);
+        if (inCents && inEuros) return;
+        if (!inCents || (await isEurozone())) {
+          await db.steamPrices.clear();
+          await db.wishlists.toCollection().modify((item, ref) => {
+            ref.value = withoutSteamAmounts(item);
+          });
+        }
+        await db.settings.bulkPut([
+          { key: STEAM_PRICES_IN_CENTS_KEY, value: true },
+          { key: EUROZONE_IN_EUROS_KEY, value: true },
+        ]);
       });
     } catch (error) {
       // The rest of the data must still open. The next start tries again.

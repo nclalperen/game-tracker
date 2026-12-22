@@ -1,5 +1,5 @@
 import { call } from "./call";
-import { isTauri } from "./bridge";
+import { isTauri, steamCountry } from "./bridge";
 
 export type SteamProfile = {
   steamId: string;
@@ -376,7 +376,7 @@ export async function getPrice(
   { fresh = false }: { fresh?: boolean } = {},
 ): Promise<SteamPrice | null> {
   ensureTauri("fetch Steam price");
-  const raw = await call<any | null>("steam_get_price", { appid: appId, region, fresh });
+  const raw = await call<any | null>("steam_get_price", { appid: appId, region: steamCountry(region), fresh });
   if (!raw) return null;
   return mapPrice(raw);
 }
@@ -429,8 +429,7 @@ export async function scanSteamManifests(): Promise<SteamInstallInfo[]> {
 
 export async function getSteamWishlist(steamId: string, cc: string, lang: string): Promise<SteamWishlistItem[]> {
   ensureTauri("fetch Steam wishlist");
-  const region = cc.trim().toLowerCase();
   const language = lang.trim().toLowerCase();
-  const raw = await call<any[]>("steam_get_wishlist", { steamid: steamId, cc: region, lang: language });
+  const raw = await call<any[]>("steam_get_wishlist", { steamid: steamId, cc: steamCountry(cc), lang: language });
   return Array.isArray(raw) ? raw.map(mapWishlistItem) : [];
 }
