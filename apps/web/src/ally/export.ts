@@ -129,7 +129,7 @@ export async function exportLibrary(label: string = LABEL_DEFAULT) {
       installed: items.some((entry) => Boolean(entry.installed)),
       installDir: primary?.installDir ?? primary?.installPath ?? undefined,
       sizeOnDiskMB: sizeToMb(primary?.sizeOnDisk ?? null),
-      price: primary?.priceTRY ?? null,
+      price: primary?.price ?? null,
       currencyCode: primary?.currencyCode ?? null,
       ttbMainH: identity.ttbMedianMainH ?? primary?.ttbMedianMainH ?? null,
       ttbSource: mapTtbSource(identity.ttbSource),
@@ -150,7 +150,7 @@ export async function exportLibrary(label: string = LABEL_DEFAULT) {
     playtimeForeverMin: item.playtimeForeverMin ?? null,
     playtime2WMin: item.playtimeTwoWeeksMin ?? null,
     lastPlayedAtISO: toIso(item.lastPlayedAtISO ?? null),
-    price: item.priceTRY ?? null,
+    price: item.price ?? null,
     currencyCode: item.currencyCode ?? null,
   }));
 
