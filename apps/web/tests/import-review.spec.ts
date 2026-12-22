@@ -264,3 +264,255 @@ test("games from Steam offer no choice, and show their hours", async ({ page }) 
   await back(page);
   await expect(page.getByRole("radio")).toHaveCount(0);
 });
+const openImport = (page: Page) => page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+const importRows = (page: Page) => page.getByRole("button", { name: "Import rows" });
+const libraryChanged = (page: Page) => page.getByRole("alert").filter({ hasText: "Your library changed in the meantime" });
+
+/** Puts games in the library, or changes them, without the app's window knowing. */
+async function putGames(page: Page, games: Array<{ id: string; title: string } & Record<string, unknown>>) {
+  await page.evaluate(async (rows) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.bulkPut(rows.map(({ id, title }) => ({ id, title, platform: "PC" })));
+    await db.library.bulkPut(rows.map(({ id, title: _title, ...rest }) => ({ id: `entry-${id}`, identityId: id, memberId: "everyone", status: "Owned", ...rest })));
+  }, games);
+}
+
+test("a copy deleted while the window was closed is gone from the review, and the import writes what it shows", async ({ page }) => {
+  await page.goto("/");
+  await putGames(page, [
+    { id: "a", title: "Doom", price: 1, currencyCode: "EUR" },
+    { id: "b", title: "Doom", status: "Playing" },
+  ]);
+  await chooseFile(page, "Title,Status,Price,Currency\nDoom,Beaten,9,TRY\nFez,Owned,3,EUR");
+  await next(page);
+  await expect(listed(page, "Rows not imported")).toHaveCount(1);
+  expect((await readTable(page)).map(([title]) => title)).toEqual(["Fez"]);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Edit Doom", exact: true }).first().click();
+  page.once("dialog", (question) => question.accept());
+  await page.getByRole("dialog").getByRole("button", { name: "Delete game" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await openImport(page);
+  await expect(page.getByText("1 game is new, and you already have 1.")).toBeVisible();
+  await expect(listed(page, "Rows not imported")).toHaveCount(0);
+  const shown = await readTable(page);
+  expect(shown.map(([title]) => title)).toEqual(["Doom", "Fez"]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+});
+
+test("a price changed while the window was closed is the one in the review", async ({ page }) => {
+  await page.goto("/");
+  await putGames(page, [{ id: "a", title: "Tunic" }]);
+  await chooseFile(page, "Title,Status,Price,Currency\nTunic,Beaten,20,EUR");
+  await next(page);
+  expect(await readTable(page)).toEqual([["Tunic", "PC", "Owned", "everyone", "€20", "-"]]);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Edit Tunic", exact: true }).first().click();
+  const editor = page.getByRole("dialog");
+  await editor.getByLabel("Price you paid").fill("33");
+  await editor.getByLabel("Currency").selectOption("GBP");
+  await editor.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  await openImport(page);
+  expect(await readTable(page)).toEqual([["Tunic", "PC", "Owned", "everyone", "£33", "-"]]);
+  await finish(page);
+  expect((await dumpStores(page)).library).toMatchObject([{ price: 33, currencyCode: "GBP" }]);
+});
+
+test("a library that changes while the review is open is caught before anything is written", async ({ page }) => {
+  await page.goto("/");
+  await putGames(page, [{ id: "a", title: "Tunic" }, { id: "b", title: "Inside" }]);
+  await chooseFile(page, "Title,Status,Price,Currency\nTunic,Beaten,20,EUR\nFez,Owned,3,EUR");
+  await next(page);
+  expect((await readTable(page))[0]).toEqual(["Tunic", "PC", "Owned", "everyone", "€20", "-"]);
+
+  await putGames(page, [{ id: "a", title: "Tunic", price: 33, currencyCode: "EUR" }]);
+  const before = await dumpStores(page);
+  await importRows(page).click();
+  await expect(libraryChanged(page)).toBeVisible();
+  const { identities, library } = await dumpStores(page);
+  expect({ identities, library }).toEqual({ identities: before.identities, library: before.library });
+  await expect(importRows(page)).toBeFocused();
+  const shown = await readTable(page);
+  expect(shown).toEqual([
+    ["Tunic", "PC", "Owned", "everyone", "€33", "-"],
+    ["Fez", "PC", "Owned", "everyone", "€3", "-"],
+  ]);
+
+  // Details that the table has no column for count too, such as those a look-up adds.
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.update("a", { mcScore: 85 });
+  });
+  await importRows(page).click();
+  await expect(libraryChanged(page)).toBeVisible();
+
+  // A change to another game makes no difference to this import.
+  await putGames(page, [{ id: "b", title: "Inside", price: 5, currencyCode: "EUR" }]);
+  await finish(page);
+  expect(sorted((await readSaved(page)).filter(([title]) => title !== "Inside"))).toEqual(sorted(shown));
+  expect((await dumpStores(page)).identities.find(({ id }) => id === "a")).toMatchObject({ mcScore: 85 });
+});
+
+test("a switch and Continue in the same instant leave the sentence with its own rows", async ({ page }) => {
+  await page.goto("/");
+  await putGames(page, Array.from({ length: 6000 }, (_, index) => ({ id: `own-${index}`, title: `Own ${index}` })));
+  await chooseFile(page, `Title, Platform, Price, Notes\nHades, Switch, €5, see ${link(1)}\nCeleste, Xbox, €6, Steam: ${link(2)}`);
+  await expect(asList(page)).toBeChecked();
+  await page.evaluate(() => {
+    const dialog = document.querySelector("dialog")!;
+    dialog.querySelector<HTMLInputElement>("input[type=radio]")!.click();
+    [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Continue")!.click();
+  });
+  await expect(asTable(page)).toBeChecked();
+  await expect(picker(page, "Platform")).toHaveValue("Platform");
+  await next(page);
+  await expect(page.getByText("Your file was read as a table with columns.")).toBeVisible();
+  expect((await readTable(page)).map(([title]) => title)).toEqual(["Hades", "Celeste"]);
+
+  // The same from the review: nothing is imported from a reading that is on its way out.
+  await page.evaluate(() => {
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>("dialog button")];
+    buttons.find((button) => button.textContent === "Read it as a list instead")!.click();
+    buttons.find((button) => button.textContent === "Import rows")!.click();
+  });
+  await expect(asList(page)).toBeChecked();
+  expect((await dumpStores(page)).library).toHaveLength(6000);
+});
+
+for (const scale of [1, 1.25]) {
+  test.describe(`on a screen at ${scale * 100}%`, () => {
+    test.use({ deviceScaleFactor: scale });
+
+    test("End reaches the last row of the review at once, and the columns keep their place", async ({ page }) => {
+      const long = " with a rather long name that would have to go over two lines in the review table";
+      const titles = Array.from({ length: 3000 }, (_, index) => `Game ${index}${index % 7 ? "" : long}`);
+      await chooseFile(page, `Title,Platform,Status,Price\n${titles.map((title, index) => `${title},${index % 50 ? "PC" : "PlayStation"},${index % 3 ? "Owned" : "Abandoned"},€${index}.25`).join("\n")}`);
+      await next(page);
+      const region = page.getByRole("region", { name: "After the import" });
+      await expect(region.locator("tbody tr[data-index]").first()).toBeVisible();
+      await expect(region.getByText(titles[0], { exact: true })).toHaveAttribute("title", titles[0]);
+      const places = () =>
+        region.locator("th").evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().x));
+      const atTop = await places();
+      for (const top of [5000, 40_000, 90_000]) {
+        await region.evaluate(async (element, scrollTop) => {
+          element.scrollTop = scrollTop;
+          await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }, top);
+        expect(await places()).toEqual(atTop);
+      }
+      await region.evaluate((element) => (element.scrollTop = 0));
+      await region.focus();
+      await page.keyboard.press("End");
+      await expect(region.getByText("Game 2999", { exact: true })).toBeInViewport({ ratio: 1 });
+      expect(await places()).toEqual(atTop);
+      const cut = await region.locator("tr[data-index]").evaluateAll((rows) =>
+        rows.flatMap((row) => [...row.children].slice(1)).filter((cell) => cell.scrollWidth > cell.clientWidth).length,
+      );
+      expect(cut).toBe(0);
+    });
+  });
+}
+
+test("the import can be done by keyboard, and the focus stays in the window", async ({ page }) => {
+  const inWindow = () => page.evaluate(() => Boolean(document.activeElement?.closest("dialog")));
+  /** Tab until the focus is there. */
+  const tabTo = async (target: Locator) => {
+    for (let presses = 0; presses < 25; presses++) {
+      if (await target.evaluate((element) => element === document.activeElement)) return;
+      await page.keyboard.press("Tab");
+    }
+    await expect(target).toBeFocused();
+  };
+  await page.goto("/");
+  await openImport(page);
+  await tabTo(page.locator(FILE_INPUT));
+  const chooser = page.waitForEvent("filechooser");
+  await page.keyboard.press("Enter");
+  await (await chooser).setFiles({ name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(`Mine\nHades: ${link(1)}\nCeleste: ${link(2)}`) });
+  await expect(asList(page)).toBeChecked();
+  expect(await inWindow()).toBe(true);
+
+  await tabTo(page.getByRole("button", { name: "Continue" }));
+  await page.keyboard.press("Enter");
+  await expect(importRows(page)).toBeVisible();
+  expect(await inWindow()).toBe(true);
+
+  await tabTo(page.getByRole("button", { name: "Read it as a table instead" }));
+  await page.keyboard.press("Enter");
+  await expect(asTable(page)).toBeChecked();
+  expect(await inWindow()).toBe(true);
+  await tabTo(asTable(page));
+  await page.keyboard.press("ArrowDown");
+  await expect(asList(page)).toBeChecked();
+  await expect(asList(page)).toBeFocused();
+
+  await tabTo(page.getByRole("button", { name: "Continue" }));
+  await page.keyboard.press("Enter");
+  await tabTo(importRows(page));
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("ready for enrichment")).toBeVisible();
+  expect(await inWindow()).toBe(true);
+});
+
+test("the review says of a status what really happens to the game", async ({ page }) => {
+  await chooseFile(
+    page,
+    [
+      "Title,Status,Price,Currency",
+      "Hades,Beaten,,",
+      "Hades,Completed,,",
+      "Fez,completed,5 Euro,TRY",
+      "Tunic,Someday,,",
+      "Tunic,Playing,,",
+      "Inside,On hold,,",
+      "Inside,Paused,,",
+    ].join("\n"),
+  );
+  await next(page);
+  await expect(listed(page, "Values not understood")).toHaveText([
+    'Status "Completed": 2 rows, new games get Backlog, unless another row gives the status.',
+    'Currency "Euro", as in "5 Euro": 1 price, taken as TRY.',
+    'Status "Someday": 1 row, another row gives the status.',
+    'Status "On hold": 1 row, new games get Backlog.',
+    'Status "Paused": 1 row, new games get Backlog.',
+  ]);
+  const shown = await readTable(page);
+  expect(shown.map(([title, , status, , price]) => [title, status, price])).toEqual([
+    ["Hades", "Beaten", "-"],
+    ["Fez", "Backlog", "₺5"],
+    ["Tunic", "Playing", "-"],
+    ["Inside", "Backlog", "-"],
+  ]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+  const { library } = await dumpStores(page);
+  expect(library.flatMap((row) => Object.keys(row)).filter((key) => key.startsWith("row "))).toEqual([]);
+});
+
+test("the message about a reading that failed goes with Back", async ({ page }) => {
+  await chooseFile(page, `Hades: ${link(1145360)}`);
+  await next(page);
+  await page.getByRole("button", { name: "Read it as a table instead" }).click();
+  const message = page.getByText("This file can't be read as a table.");
+  await expect(message).toBeVisible();
+  await back(page);
+  await expect(asList(page)).toBeChecked();
+  await expect(message).toHaveCount(0);
+  await asTable(page).click();
+  await expect(message).toBeVisible();
+  await back(page);
+  await expect(message).toHaveCount(0);
+});
+
+test("a nested value in a JSON file is shown as it stands there", async ({ page }) => {
+  await chooseFile(page, "Title\nHades\nCeleste");
+  await back(page);
+  await giveFile(page, JSON.stringify([{ title: "Hades" }, { title: "", notes: { score: 9 }, tags: ["a", "b"] }]), "games.json");
+  await next(page);
+  await expect(listed(page, "Rows without a title")).toHaveText(['notes: {"score":9}, tags: a,b']);
+});

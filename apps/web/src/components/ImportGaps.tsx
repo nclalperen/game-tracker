@@ -28,18 +28,36 @@ export function UntitledRows({ rows, isList }: { rows: IncomingRow[]; isList: bo
 export function NotUnderstoodValues({
   values,
   priceCurrency,
+  statusFromOtherRow,
 }: {
   values: NotUnderstood[];
   /** What a price without a currency of its own gets. */
   priceCurrency: string | null;
+  /** Ids of rows whose new game gets its status from another row. */
+  statusFromOtherRow: ReadonlySet<string>;
 }) {
   if (!values.length) return null;
-  const instead: Record<NotUnderstood["field"], string> = {
-    status: "new games get Backlog",
-    platform: "taken as PC",
-    price: "new games get no price",
-    currencyCode: priceCurrency ? `taken as ${priceCurrency}` : "kept without a currency",
-    playedHours: "new games get no hours",
+  const describeStatus = (rowIds: string[]) => {
+    const others = rowIds.filter((id) => statusFromOtherRow.has(id)).length;
+    if (!others) return "new games get Backlog";
+    return others === rowIds.length
+      ? "another row gives the status"
+      : "new games get Backlog, unless another row gives the status";
+  };
+  const describeInstead = ({ field, rowIds, takenAs }: NotUnderstood): string => {
+    const currency = takenAs ?? priceCurrency;
+    switch (field) {
+      case "status":
+        return describeStatus(rowIds);
+      case "platform":
+        return "taken as PC";
+      case "price":
+        return "new games get no price";
+      case "currencyCode":
+        return currency ? `taken as ${currency}` : "kept without a currency";
+      case "playedHours":
+        return "new games get no hours";
+    }
   };
   return (
     <div className="text-sm">
@@ -49,12 +67,13 @@ export function NotUnderstoodValues({
           : `${values.length} values in the file were not understood:`}
       </p>
       <ul aria-label="Values not understood" className="max-h-40 list-disc overflow-auto break-words pl-5">
-        {values.map(({ field, value, count, example }) => {
+        {values.map((entry) => {
+          const { field, value, count, example, takenAs } = entry;
           const noun = field === "currencyCode" ? "price" : "row";
           return (
-            <li key={`${field} ${value}`}>
+            <li key={`${field} ${value} ${takenAs ?? ""}`}>
               {FIELD_LABELS[field]} "{value}"{example ? `, as in "${example}"` : ""}: {count} {noun}
-              {count === 1 ? "" : "s"}, {instead[field]}.
+              {count === 1 ? "" : "s"}, {describeInstead(entry)}.
             </li>
           );
         })}
