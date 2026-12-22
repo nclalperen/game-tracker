@@ -44,6 +44,8 @@ function GameCard({ group, open, playingNow, onOpen }: GameCardProps) {
   const title = identity?.title ?? "Untitled game";
   const { metacritic, openCritic } = criticScores(best);
   const score = metacritic ?? openCritic;
+  const openCriticSource = identity?.criticScoreSource === "rawg" ? "RAWG" : "OpenCritic";
+  const scoreSource = metacritic != null ? "Metacritic" : openCriticSource;
 
   const cancelPrefetch = () => window.clearTimeout(prefetchTimer.current);
   const schedulePrefetch = () => {
@@ -83,7 +85,7 @@ function GameCard({ group, open, playingNow, onOpen }: GameCardProps) {
         <span className="truncate">{describe(best, playingNow)}</span>
         {score != null ? (
           <span>
-            <span className="sr-only">Critic score </span>
+            <span className="sr-only">{scoreSource} </span>
             {score}
           </span>
         ) : null}

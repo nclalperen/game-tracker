@@ -60,7 +60,7 @@ export function DialogHost() {
           </button>
         </div>
       </Modal>
-      <div role="status" className={toast ? "toast" : "sr-only"}>
+      <div aria-live="polite" aria-atomic="true" className={toast ? "toast" : "sr-only"}>
         {toast}
       </div>
     </>
