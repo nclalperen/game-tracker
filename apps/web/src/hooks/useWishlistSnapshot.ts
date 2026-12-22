@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { liveQuery, type Subscription } from "dexie";
+import Dexie, { type ObservabilitySet } from "dexie";
 import { db, getWishlistItems, WISHLIST_SOURCE_STEAM, type WishlistItem } from "@/db";
 
 export type WishlistSnapshot = {
@@ -10,6 +10,10 @@ export type WishlistSnapshot = {
 
 /** After a read that failed, the next one waits this long. */
 const RETRY_MS = 2000;
+
+/** Whether Dexie tells of a change to the wishlist, made in this tab or in another one. */
+const isAboutWishlist = (parts: ObservabilitySet) =>
+  "all" in parts || Object.keys(parts).some((part) => part.startsWith(`idb://${db.name}/${db.wishlists.name}/`));
 
 /** Which games are on the wishlist. It follows every change by itself, also one made in another tab. */
 export function useWishlistSnapshot(onError?: (message: string) => void): WishlistSnapshot {
@@ -30,8 +34,7 @@ export function useWishlistSnapshot(onError?: (message: string) => void): Wishli
     const turn = ++started.current;
     let rows: WishlistItem[];
     try {
-      // In a transaction of its own, Dexie reads what is saved and doesn't answer from its memory.
-      rows = await db.transaction("r", db.wishlists, getWishlistItems);
+      rows = await getWishlistItems();
     } catch (err) {
       if (turn > shown.current) {
         tell.current?.(err instanceof Error ? err.message : typeof err === "string" ? err : "Failed to load wishlist.");
@@ -48,31 +51,52 @@ export function useWishlistSnapshot(onError?: (message: string) => void): Wishli
     return true;
   }, []);
 
-  // The read after the latest change that Dexie noticed, until `refresh` has used it.
-  const noticed = useRef<Promise<boolean>>();
+  // A read that knows the last change made in this tab, for `refresh` to wait for. Unset if there is none.
+  const upToDate = useRef<Promise<boolean>>();
 
   useEffect(() => {
-    let subscription: Subscription | undefined;
+    let left = false;
     let retry: number | undefined;
     const follow = () => {
-      subscription?.unsubscribe();
-      subscription = liveQuery(async () => (noticed.current = read())).subscribe((worked) => {
+      const reading = read();
+      void reading.then((worked) => {
         window.clearTimeout(retry);
-        if (!worked) retry = window.setTimeout(follow, RETRY_MS);
+        if (!worked && !left) retry = window.setTimeout(follow, RETRY_MS);
+      });
+      return reading;
+    };
+
+    let running: Promise<boolean> | undefined;
+    const onChange = (parts: ObservabilitySet) => {
+      if (!isAboutWishlist(parts)) return;
+      // Dexie calls this while the change's transaction is still the current one. The read must not join it.
+      const reading = Dexie.ignoreTransaction(follow);
+      upToDate.current = running = reading;
+      void reading.then(() => {
+        if (running === reading) running = undefined;
       });
     };
-    follow();
+    // Every press ends with this event, also one that found nothing to change. If it did change something, Dexie has
+    // just started a read or will at the end of the transaction. Any older read may have missed another tab's change.
+    const onPress = () => {
+      upToDate.current = running;
+    };
+
+    Dexie.on("storagemutated", onChange);
+    window.addEventListener("gt:wishlist-updated", onPress);
+    void follow();
     return () => {
+      left = true;
       window.clearTimeout(retry);
-      subscription?.unsubscribe();
+      Dexie.on.storagemutated.unsubscribe(onChange);
+      window.removeEventListener("gt:wishlist-updated", onPress);
     };
   }, [read]);
 
   const refresh = useCallback(async () => {
-    // Dexie notices a change of this tab before the one who made it goes on, so that read already knows it.
-    const latest = noticed.current ?? read();
-    noticed.current = undefined;
-    await latest;
+    const reading = upToDate.current ?? read();
+    upToDate.current = undefined;
+    await reading;
   }, [read]);
 
   return { ...games, refresh };

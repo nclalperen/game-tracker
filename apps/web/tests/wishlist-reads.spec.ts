@@ -232,3 +232,68 @@ for (const path of ["/deals", "/explore"]) {
     expect(await readsIn(page, 3000)).toBeLessThanOrEqual(1);
   });
 }
+
+for (const slower of [1, 6]) {
+  test(`Explore never draws a wished game with another label at opening, processor ${slower} times slower`, async ({ page }) => {
+    test.slow();
+    const many = Array.from({ length: 500 }, (_, index) => index + 1);
+    await start(page, many.map((appid) => wish(appid)), many.slice(0, 20));
+    // Every label from the first one on, before the page's own code runs.
+    await page.addInitScript(() => {
+      const labels = new Set<string>();
+      Object.assign(window, { __labels: labels });
+      new MutationObserver(() => {
+        for (const button of document.querySelectorAll("article button")) labels.add(button.textContent ?? "");
+      }).observe(document, { subtree: true, childList: true, characterData: true });
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Emulation.setCPUThrottlingRate", { rate: slower });
+    for (let opening = 0; opening < 6; opening++) {
+      // By its address, and through the menu, where the database is open already.
+      await page.goto(opening % 2 ? "/settings" : "/explore");
+      if (opening % 2) {
+        await page.waitForTimeout(1000);
+        await page.getByRole("link", { name: "Explore", exact: true }).first().click();
+      }
+      await expect(page.getByRole("button", { name: "Wishlisted" })).toHaveCount(20, { timeout: 20_000 });
+      await page.waitForTimeout(300);
+      expect(await page.evaluate(() => [...(window as unknown as { __labels: Set<string> }).__labels])).toEqual(["Wishlisted"]);
+      // One, and a second one because the dev server mounts everything twice.
+      expect((await watched(page)).reads).toBeLessThanOrEqual(2);
+    }
+  });
+}
+
+for (const path of ["/deals", "/explore"]) {
+  test(`${path} shows what is saved after one press, also when no other tab can tell of its changes`, async ({ page }) => {
+    await page.context().addInitScript(() => void Reflect.deleteProperty(window, "BroadcastChannel"));
+    await start(page, [wish(1), wish(2)], [1, 2]);
+    const other = await page.context().newPage();
+    await other.goto("/settings");
+    await page.goto(path);
+    await expect(page.getByRole("button", { name: "Wishlisted" })).toHaveCount(2);
+    const saved = async () => (await dumpStores(page)).wishlists.some((item) => item.appid === 1);
+
+    // Taken off in the other tab, twice: at first this tab has only read once, then it has seen presses of its own.
+    for (let round = 0; round < 2; round++) {
+      await run(other, `m.removeWishlistItem(1, "user")`);
+      await page.waitForTimeout(300);
+      await expect(button(page, 1)).toHaveText("Wishlisted");
+      await button(page, 1).click();
+      await expect(button(page, 1)).toHaveText("Wishlist");
+      expect(await saved()).toBe(false);
+      await button(page, 1).click();
+      await expect(button(page, 1)).toHaveText("Wishlisted");
+      await expect.poll(saved).toBe(true);
+    }
+
+    // The other way round: added in the other tab, and this press finds it there.
+    await button(page, 1).click();
+    await expect(button(page, 1)).toHaveText("Wishlist");
+    await run(other, `m.addWishlistItem({ appid: 1, title: "Zzyx 1" })`);
+    await page.waitForTimeout(300);
+    await button(page, 1).click();
+    await expect(button(page, 1)).toHaveText("Wishlisted");
+    expect((await dumpStores(page)).wishlists.filter((item) => item.appid === 1)).toHaveLength(1);
+  });
+}
