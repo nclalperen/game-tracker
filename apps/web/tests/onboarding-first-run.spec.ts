@@ -72,6 +72,8 @@ test("a file keeps each row's currency and hours, and says what it leaves out", 
         "Title,Price Currency,Price,Hours played,Last played,Notes",
         'Half-Life,EUR,"19,99",11,2025-01-02,great',
         "Half-Life 2,try,299,,2025-01-02,",
+        "Assassin's Creed,TL,30,2,2025-01-02,",
+        "Ys VIII -Lacrimosa of DANA-,€,40,3,2025-01-02,",
         "Celeste,,20,1.5,2025-01-02,",
         ",,5,,,no title here",
       ].join("\n"),
@@ -99,9 +101,11 @@ test("a file keeps each row's currency and hours, and says what it leaves out", 
     row.playtimeForeverMin ?? null,
   ]);
   expect(rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+    ["Assassin's Creed", 30, "TRY", 120],
     ["Celeste", 20, null, 90],
     ["Half-Life", 19.99, "EUR", 660],
     ["Half-Life 2", 299, "TRY", null],
+    ["Ys VIII -Lacrimosa of DANA-", 40, "EUR", 180],
   ]);
 });
 

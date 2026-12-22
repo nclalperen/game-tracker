@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { extractTitle, rowsToEntities } from "../src/importers";
-import { cleanSearchTitle, parseAmount, parseHours, pricePerHour } from "../src/normalize";
+import { cleanSearchTitle, normalizeCurrencyCode, parseAmount, parseHours, pricePerHour } from "../src/normalize";
 
 const titles = (rows: Record<string, string>[], map: Parameters<typeof rowsToEntities>[1]) =>
   rowsToEntities(rows, map).identities.map((identity) => identity.title);
 
 describe("extractTitle", () => {
-  it.each(["Half-Life", "Half-Life 2", "The Witcher 3: Wild Hunt", "Marvel's Spider-Man", "Ys VIII – Lacrimosa"])(
+  it.each(["Half-Life", "Half-Life 2", "The Witcher 3: Wild Hunt", "Marvel's Spider-Man", "Ys VIII – Lacrimosa", "Ys VIII -Lacrimosa of DANA-"])(
     "keeps %s whole",
     (title) => expect(extractTitle(title)).toBe(title),
   );
@@ -16,6 +16,8 @@ describe("extractTitle", () => {
     ["Ori: Definitive Edition - https://store.steampowered.com/app/387290/", "Ori: Definitive Edition"],
     ["Hades | PC | played", "Hades"],
     ["Tunic - https://example.com/tunic", "Tunic"],
+    ["Ys VIII -Lacrimosa of DANA-: https://store.steampowered.com/app/579180", "Ys VIII -Lacrimosa of DANA-"],
+    ["Mega Man X: ", "Mega Man X"],
     ["https://store.steampowered.com/app/620", ""],
   ])("reads the title from %s", (text, title) => expect(extractTitle(text)).toBe(title));
 });
@@ -70,6 +72,20 @@ describe("rowsToEntities", () => {
     expect(identities[0].title).toBe("1942");
     expect(library[0]).toMatchObject({ price: 5, playtimeForeverMin: 120 });
   });
+});
+
+describe("normalizeCurrencyCode", () => {
+  it.each([
+    ["eur", "EUR"],
+    ["TL", "TRY"],
+    [" tl ", "TRY"],
+    ["\u20ba", "TRY"],
+    ["\u20ac", "EUR"],
+    ["\u00a3", "GBP"],
+    ["$", null],
+    ["\u00a5", null],
+    ["", null],
+  ])("reads %s as %s", (text, code) => expect(normalizeCurrencyCode(text)).toBe(code));
 });
 
 describe("parseAmount", () => {

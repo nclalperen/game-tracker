@@ -10,11 +10,14 @@ export function pricePerHour(price?: number, ttbMedianMainH?: number): number | 
   return Math.round((price / ttbMedianMainH) * 100) / 100;
 }
 
-/** Return the code in capitals if it looks like an ISO 4217 code, otherwise null. */
+/** Only signs that stand for one currency. "$" and "\u00a5" are used by several, so they are not guessed. */
+const CURRENCY_SIGNS = new Map([["TL", "TRY"], ["\u20ba", "TRY"], ["\u20ac", "EUR"], ["\u00a3", "GBP"]]);
+
+/** Return an ISO 4217 code in capitals for a code or an unmistakable sign, otherwise null. */
 export function normalizeCurrencyCode(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const code = value.trim().toUpperCase();
-  return /^[A-Z]{3}$/.test(code) ? code : null;
+  return CURRENCY_SIGNS.get(code) ?? (/^[A-Z]{3}$/.test(code) ? code : null);
 }
 
 /**

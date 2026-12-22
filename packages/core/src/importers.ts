@@ -31,13 +31,14 @@ export function readCSV(text: string) {
 
 /**
  * Take the title from a cell that may also hold a link ("Hades: https://...") or
- * notes after a "|". Colons and hyphens inside a title are part of it.
+ * notes after a "|". Colons inside a title and hyphens anywhere are part of it.
  */
 export function extractTitle(s: string): string {
-  const withoutEnd = (text: string) => text.replace(/[\s:|\u2013\u2014-]+$/, "").trim();
+  const withoutEnd = (text: string) => text.replace(/[\s:|]+$/, "").trim();
   const text = (s ?? "").trim();
   const urlAt = text.search(/https?:\/\//i);
-  const beforeUrl = urlAt > 0 ? withoutEnd(text.slice(0, urlAt)) : "";
+  // Only a dash that stands alone before the link separates the two.
+  const beforeUrl = urlAt > 0 ? withoutEnd(text.slice(0, urlAt).replace(/\s+[\u2013\u2014-]+\s*$/, "")) : "";
   const source = beforeUrl || text.replace(/https?:\/\/\S+/gi, "").trim();
   return withoutEnd(source.split("|")[0]) || source;
 }
