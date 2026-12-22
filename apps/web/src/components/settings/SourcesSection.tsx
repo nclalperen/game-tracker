@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { db, getSteamPriceRow, notifyWishlistChanged, upsertSteamPriceRow, withoutSteamAmounts } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
-import { getPrice } from "@/desktop/steamBridge";
+import { getPrice, type SteamPrice } from "@/desktop/steamBridge";
 import { getKeyStatuses, isMissingKeyError, MissingKeyError, useKeyStatuses } from "@/state/apiKeys";
 import {
   fillMissingPrice,
@@ -15,6 +15,7 @@ import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
+import { updatedFor, updateEach, updateMessage, type Progress, type Run, type RunWords } from "./updateRun";
 
 function useLocalFlag(key: string) {
   const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === "1");
@@ -25,16 +26,12 @@ function useLocalFlag(key: string) {
   return [enabled, update] as const;
 }
 
-type Progress = (done: number, total: number) => void;
-
-/** After this many games in a row without an answer the source is gone, and asking on would only take time. */
-const FAILURES_TO_STOP = 5;
-
-const games = (count: number) => `${count} ${count === 1 ? "game" : "games"}`;
-const updatedFor = (what: string, count: number) => `Updated ${what} for ${games(count)}.`;
-const notUpdated = (count: number) => `${games(count)} ${count === 1 ? "was" : "were"} not updated`;
-/** For a source that answered, but had nothing new, and left some questions open. */
-const nothingToUpdate = (source: string, asked: number) => `Asked ${source} about ${games(asked)}: nothing needed updating.`;
+/** The message about a run. One that failed is thrown, because `useTask` shows errors in red. */
+function tellRun(run: Run, words: RunWords): string {
+  const { text, failed } = updateMessage(run, words);
+  if (failed) throw new Error(text);
+  return text;
+}
 
 async function updatePlayTimes(onProgress: Progress): Promise<string> {
   const rows = await db.library.toArray();
@@ -81,24 +78,18 @@ async function removeSteamPrice(appid: number): Promise<boolean> {
 }
 
 async function updatePrices(onProgress: Progress): Promise<string> {
-  const toPrice = await gamesToPrice();
-  let answered = 0;
-  let updated = 0;
-  let failed = 0;
-  let failedInARow = 0;
-  let notAsked = 0;
-  let regionChanged = 0;
-  for (const [index, { appid, libraryIds }] of toPrice.entries()) {
-    if (failedInARow === FAILURES_TO_STOP) {
-      notAsked++;
-      continue;
-    }
-    onProgress(index + 1, toPrice.length);
+  const run = await updateEach(await gamesToPrice(), onProgress, async ({ appid, libraryIds }) => {
     // Read for each game, because the region can be changed while this runs.
     const region = await getSteamRegion();
+    let price: SteamPrice | null;
     try {
       // Null means Steam answered that it has no price for this game. No answer is an error.
-      const price = await getPrice(appid, region, { fresh: true });
+      price = await getPrice(appid, region, { fresh: true });
+    } catch (error) {
+      console.error("Price update failed for", appid, error);
+      return "unanswered";
+    }
+    try {
       // The import review shows prices, and an import stops if one has changed since. So they wait for it.
       while (isImportReviewOpen()) await importReviewLeft();
       let changed = true;
@@ -118,111 +109,61 @@ async function updatePrices(onProgress: Progress): Promise<string> {
         if (libraryIds.length || (await getSteamPriceRow(appid))) await upsertSteamPriceRow({ appid, ...amounts });
         for (const id of libraryIds) await fillMissingPrice(id, final / 100, currency);
       });
-      answered++;
-      failedInARow = 0;
-      if (!saved) regionChanged++;
-      else if (changed) updated++;
+      if (!saved) return "regionChanged";
+      return changed ? "updated" : "unchanged";
     } catch (error) {
-      console.error("Price update failed for", appid, error);
-      failed++;
-      failedInARow++;
+      console.error("Saving the price failed for", appid, error);
+      return "unsaved";
     }
-  }
-  if (updated) notifyWishlistChanged();
-  const unreachable = "Steam could not be reached. Check your internet connection and try again.";
-  if (failed && !answered) throw new Error(unreachable);
-  if (failed && !updated && !regionChanged) {
-    const nothing = nothingToUpdate("Steam", answered + failed);
-    if (notAsked) {
-      throw new Error(`Stopped. ${nothing} ${notUpdated(failed + notAsked)}, because Steam stopped answering. Check your internet connection and try again.`);
-    }
-    return `Finished. ${nothing} Steam did not answer for ${games(failed)}. Try again later.`;
-  }
-  const result = [updatedFor("prices", updated)];
-  if (regionChanged) result.push(`${notUpdated(regionChanged)}, because the region was changed meanwhile.`);
-  if (notAsked) {
-    result.push(`${notUpdated(failed + notAsked)}, because Steam stopped answering. Check your internet connection and try again.`);
-    throw new Error(`Stopped. ${result.join(" ")}`);
-  }
-  if (failed) result.push(`${notUpdated(failed)}, because Steam did not answer. Try again later.`);
-  return `Finished. ${result.join(" ")}`;
+  });
+  if (run.updated) notifyWishlistChanged();
+  return tellRun(run, { what: "prices", source: "Steam", stopped: "Check your internet connection and try again." });
+}
+
+/** Every library game with a title and a copy to score. A Metacritic score stays, and each game comes once, however many members own it. */
+async function gamesToScore(): Promise<{ id: string; title: string }[]> {
+  const copies = (await db.library.toArray()).filter((row) => row.mcScore == null);
+  const identities = await db.identities.bulkGet([...new Set(copies.map((row) => row.identityId))]);
+  return identities.flatMap((game) => (game?.title && game.mcScore == null ? [{ id: game.id, title: game.title }] : []));
 }
 
 /** Saves an OpenCritic score by the rule of the import look-up: a Metacritic score stays. Returns whether it was saved. */
 async function saveOpenCriticScore(identityId: string, score: number): Promise<boolean> {
   return db.transaction("rw", db.library, db.identities, async () => {
-    const game = await gameWithoutMetacritic(identityId);
-    if (!game) return false;
+    const identity = await db.identities.get(identityId);
+    if (!identity || identity.mcScore != null) return false;
+    const copies = (await db.library.where("identityId").equals(identityId).toArray()).filter((row) => row.mcScore == null);
+    if (!copies.length) return false;
     const ocScore = Math.round(score);
     await db.identities.update(identityId, { ocScore, criticScoreSource: "opencritic" });
-    for (const id of game.libraryIds) await db.library.update(id, { ocScore });
+    for (const { id } of copies) await db.library.update(id, { ocScore });
     return true;
   });
 }
 
-/** The game's title and those of its copies that have no Metacritic score, or null if there are none. */
-async function gameWithoutMetacritic(identityId: string): Promise<{ title: string; libraryIds: string[] } | null> {
-  const identity = await db.identities.get(identityId);
-  if (!identity || identity.mcScore != null) return null;
-  const copies = await db.library.where("identityId").equals(identityId).toArray();
-  const libraryIds = copies.filter((row) => row.mcScore == null).map((row) => row.id);
-  return libraryIds.length ? { title: identity.title, libraryIds } : null;
-}
-
 async function updateCriticScores(onProgress: Progress): Promise<string> {
   if (!(await getKeyStatuses()).opencritic.set) throw new MissingKeyError("opencritic");
-  // One question per game, however many members own it.
-  const identityIds = [...new Set((await db.library.toArray()).map((row) => row.identityId))];
-  let answered = 0;
-  let updated = 0;
-  let failed = 0;
-  let failedInARow = 0;
-  let notAsked = 0;
-  let refused = false;
-  for (const [index, identityId] of identityIds.entries()) {
+  const run = await updateEach(await gamesToScore(), onProgress, async ({ id, title }) => {
+    let score: number | null;
     try {
-      const game = await gameWithoutMetacritic(identityId);
-      if (!game?.title) continue;
-      if (refused || failedInARow === FAILURES_TO_STOP) {
-        notAsked++;
-        continue;
-      }
-      onProgress(index + 1, identityIds.length);
-      const score = await fetchOpenCriticScore(game.title);
-      answered++;
-      failedInARow = 0;
-      if (score == null) continue;
-      // The import review shows scores too.
-      while (isImportReviewOpen()) await importReviewLeft();
-      if (await saveOpenCriticScore(identityId, score)) updated++;
+      score = await fetchOpenCriticScore(title);
     } catch (error) {
       if (isMissingKeyError(error)) throw new MissingKeyError("opencritic");
-      failed++;
-      if (isOpenCriticRefusal(error)) {
-        refused = true;
-        continue;
-      }
-      console.error("OpenCritic update failed for", identityId, error);
-      failedInARow++;
+      if (isOpenCriticRefusal(error)) return "refused";
+      console.error("OpenCritic update failed for", id, error);
+      return "unanswered";
     }
-  }
-  const done = updatedFor("critic scores", updated);
-  if (refused) {
-    const counts = updated ? ` ${done} ${notUpdated(failed + notAsked)}.` : "";
-    throw new Error(`OpenCritic refused your key, so the update stopped.${counts} Check the key in Keys and data.`);
-  }
-  const unreachable = "OpenCritic could not be reached. Check your key and connection.";
-  if (failed && !answered) throw new Error(unreachable);
-  if (failed && !updated) {
-    const nothing = nothingToUpdate("OpenCritic", answered + failed);
-    if (notAsked) {
-      throw new Error(`Stopped. ${nothing} ${notUpdated(failed + notAsked)}, because OpenCritic stopped answering. Check your key and connection.`);
+    if (score == null) return "unchanged";
+    try {
+      // The import review shows scores too.
+      while (isImportReviewOpen()) await importReviewLeft();
+      return (await saveOpenCriticScore(id, score)) ? "updated" : "unchanged";
+    } catch (error) {
+      console.error("Saving the critic score failed for", id, error);
+      return "unsaved";
     }
-    return `Finished. ${nothing} OpenCritic did not answer for ${games(failed)}. Try again later.`;
-  }
-  if (notAsked) throw new Error(`Stopped. ${done} ${notUpdated(failed + notAsked)}, because OpenCritic stopped answering. Check your key and connection.`);
-  if (failed) return `Finished. ${done} ${notUpdated(failed)}, because OpenCritic did not answer. Try again later.`;
-  return `Finished. ${done}`;
+  });
+  return tellRun(run, { what: "critic scores", source: "OpenCritic", stopped: "Check your key and connection." });
 }
 
 function SourcesCard({ openCritic, setOpenCritic }: { openCritic: boolean; setOpenCritic: (on: boolean) => void }) {

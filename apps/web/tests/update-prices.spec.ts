@@ -305,8 +305,8 @@ for (const [button, source, stopped] of [
   ["Update critic scores", "OpenCritic", "Check your key and connection."],
 ] as const) {
   for (const [answers, tone, message] of [
-    ["nnnnnfnnnnnn", "status", `Finished. Asked ${source} about 12 games: nothing needed updating. ${source} did not answer for 1 game. Try again later.`],
-    ["nnnnffffffff", "alert", `Stopped. Asked ${source} about 9 games: nothing needed updating. 8 games were not updated, because ${source} stopped answering. ${stopped}`],
+    ["nnnnnfnnnnnn", "status", `Finished. Updated ${source === "Steam" ? "prices" : "critic scores"} for 0 games. Nothing needed updating for 11 games. 1 game was not updated, because ${source} did not answer. Try again later.`],
+    ["nnnnffffffff", "alert", `Stopped. Updated ${source === "Steam" ? "prices" : "critic scores"} for 0 games. Nothing needed updating for 4 games. 8 games were not updated, because ${source} stopped answering. ${stopped}`],
     ["ffffffffffff", "alert", `${source} could not be reached. ${stopped}`],
   ] as const) {
     test(`${button} says what happened for ${answers}`, async ({ page }) => {
@@ -355,4 +355,65 @@ test("a game that two members own is asked about once and counts once", async ({
   await expect(page.getByRole("status")).toHaveText("Finished. Updated critic scores for 2 games.");
   expect(await asked(page)).toEqual(["Zzyx 1", "Zzyx 2"]);
   expect((await dumpStores(page)).library.map((row) => row.ocScore)).toEqual([85, 85, 85]);
+});
+
+for (const [button, what, table] of [
+  ["Update Steam prices", "prices", "steamPrices"],
+  ["Update critic scores", "critic scores", "identities"],
+] as const) {
+  test(`${button} doesn't call an answer that can't be saved a missing answer`, async ({ page }) => {
+    await mockDesktop(page, { otherwise: 500, openCritic: 85 });
+    await openEmptyApp(page);
+    await putRows(page, paidGames(7));
+    await page.goto("/settings#sources");
+    // Only the first game can be saved. The six after it don't end the run, as five without an answer would.
+    await page.evaluate(async (table) => {
+      const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+      let saves = 0;
+      const save = () => {
+        if (++saves > 1) throw new Error("disk full");
+      };
+      db[table].hook("creating", save);
+      db[table].hook("updating", save);
+    }, table);
+    if (table === "identities") await page.getByRole("checkbox", { name: "OpenCritic" }).check();
+    await page.getByRole("button", { name: button }).click();
+    await expect(page.getByRole("status")).toHaveText(
+      `Finished. Updated ${what} for 1 game. 6 games were not updated, because the app could not save the answer. Try again later.`,
+    );
+    expect(await asked(page)).toHaveLength(7);
+    const stores = await dumpStores(page);
+    expect(stores[table].filter((row) => row.final === 500 || row.ocScore === 85)).toHaveLength(1);
+  });
+}
+
+test("the progress of Update critic scores counts only the games that are asked", async ({ page }) => {
+  await mockDesktop(page, { openCritic: 85 });
+  await page.addInitScript(() => {
+    // Slow enough for every line to be shown, and each one is kept.
+    type Invoke = (command: string, args: object) => Promise<unknown>;
+    const desktop = (window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }).__TAURI_INTERNALS__;
+    const { invoke } = desktop;
+    desktop.invoke = async (command, args) => {
+      if (command === "get_opencritic_score") await new Promise((done) => setTimeout(done, 200));
+      return invoke(command, args);
+    };
+    const lines = new Set<string>();
+    Object.assign(window, { __lines: lines });
+    new MutationObserver(() => {
+      const line = document.querySelector('[aria-label="Update every game"] [role=status]')?.textContent;
+      if (line?.includes(" of ")) lines.add(line);
+    }).observe(document, { subtree: true, childList: true, characterData: true });
+  });
+  await openEmptyApp(page);
+  const { identities, library } = paidGames(5);
+  await putRows(page, {
+    identities: identities.map((game, index) => (index === 0 || index === 2 ? { ...game, mcScore: 90 } : game)),
+    library: library.map((row, index) => (index === 4 ? { ...row, mcScore: 90 } : row)),
+  });
+  await updateCriticScores(page);
+  await expect(page.getByRole("status")).toHaveText("Finished. Updated critic scores for 2 games.");
+  expect(await asked(page)).toEqual(["Zzyx 2", "Zzyx 4"]);
+  const lines = await page.evaluate(() => [...(window as unknown as { __lines: Set<string> }).__lines]);
+  expect(lines).toEqual(["Updating critic scores: 1 of 2", "Updating critic scores: 2 of 2"]);
 });
