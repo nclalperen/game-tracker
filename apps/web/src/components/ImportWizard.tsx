@@ -132,11 +132,15 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [steamLanguage, setSteamLanguage] = useState("en");
   const [steamReady, setSteamReady] = useState(false);
   const [steamImporting, setSteamImporting] = useState(false);
+  /** Steam answered after a file was chosen, and the file was kept. */
+  const [steamNotLoaded, setSteamNotLoaded] = useState(false);
   const [steamWishlistImporting, setSteamWishlistImporting] = useState(false);
   const [wishlistSummary, setWishlistSummary] = useState<{ count: number; titles: string[] } | null>(null);
 
   /** The file that is being read. Only the last one that was asked for is shown. */
   const pendingRead = useRef<object | null>(null);
+  /** Whether a file was loaded since the last click on "Import from Steam". */
+  const fileChosenLast = useRef(false);
   const contentRef = useRef<HTMLDivElement>(null);
   /** The step in which the last click began, for the second click of a double click. */
   const clickedStep = useRef<Step | null>(null);
@@ -239,6 +243,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
 
   const resetWizard = () => {
     pendingRead.current = null;
+    fileChosenLast.current = false;
+    setSteamNotLoaded(false);
     setFileName("");
     setRawRows([]);
     setCsvText(null);
@@ -252,6 +258,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   };
 
   const handleClose = () => {
+    setSteamNotLoaded(false);
     onClose();
   };
 
@@ -325,6 +332,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       const currency = await getPriceCurrency();
       if (pendingRead.current !== read) return;
       pendingRead.current = null;
+      fileChosenLast.current = true;
       setUsualCurrency(currency);
       setChosenCurrency(undefined);
       setFileName(file.name);
@@ -423,6 +431,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Save your Steam ID in Settings before importing from Steam.");
       return;
     }
+    // From here on Steam is what was chosen last, also if a file is still being read.
+    pendingRead.current = null;
+    fileChosenLast.current = false;
+    setSteamNotLoaded(false);
     setSteamImporting(true);
     setError(null);
     try {
@@ -518,7 +530,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         };
       });
       await setSetting("steam.lastSyncAt", timestamp);
-      setOwnGames(await readOwnGames());
+      const own = await readOwnGames();
+      if (fileChosenLast.current || pendingRead.current) {
+        setSteamNotLoaded(true);
+        return;
+      }
+      setOwnGames(own);
       setPreview({ identities, library: libraryItems, merge: { mode: "refresh", noMembers: true } });
       setLeftOut(new Set());
       setFileName("Steam owned games");
@@ -681,6 +698,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         <div role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
           {error}
         </div>
+      )}
+
+      {steamNotLoaded && (
+        <p role="status" className="mt-3 text-sm text-zinc-700">
+          Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select
+          source" to fetch them again.
+        </p>
       )}
 
       <div
