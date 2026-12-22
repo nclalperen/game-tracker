@@ -1336,9 +1336,15 @@ export async function upsertWishlist(items: WishlistItem[], source = WISHLIST_SO
   notifyWishlistChanged();
 }
 
-function notifyWishlistChanged() {
+/** The same entry without anything Steam said about its price. */
+export function withoutSteamAmounts(item: WishlistItem): WishlistItem {
+  return { ...item, currency: null, initial: null, final: null, discountPercent: null, saleEndISO: null };
+}
+
+export function notifyWishlistChanged() {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new Event("gt:wishlist-updated"));
+    // Listeners read the wishlist again. Inside a transaction they would become part of it.
+    Dexie.ignoreTransaction(() => window.dispatchEvent(new Event("gt:wishlist-updated")));
   }
 }
 

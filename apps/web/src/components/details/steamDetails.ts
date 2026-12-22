@@ -38,7 +38,7 @@ import {
   getRecentlyPlayed,
   getSchemaForGame,
 } from "@/desktop/steamBridge";
-import { getSteamRegion } from "@/state/steamRegion";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import type {
   SteamAchievementsView,
   SteamAchievementViewItem,
@@ -89,19 +89,22 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
     readRow(() => getSteamPriceRow(appid), {
       wanted: (row) => online && (isSteamPriceStale(row) || row?.discountPercent == null),
       run: async () => {
-        const fresh = await getPrice(appid, await getSteamRegion());
+        const region = await getSteamRegion();
+        const fresh = await getPrice(appid, region);
         if (!fresh) return;
-        const saved = await getSteamPriceRow(appid);
-        // Only the discount is missing. An answer with another price is older than the saved one.
-        const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
-        if (!isSteamPriceStale(saved) && !samePrice) return;
-        await upsertSteamPriceRow({
-          appid,
-          currency: fresh.currency ?? "USD",
-          initial: fresh.initial ?? fresh.final ?? 0,
-          final: fresh.final ?? fresh.initial ?? 0,
-          discountPercent: fresh.discountPercent ?? 0,
-          lastFetchedISO: fresh.lastFetchedISO ?? now(),
+        await saveForRegion(region, async () => {
+          const saved = await getSteamPriceRow(appid);
+          // Only the discount is missing. An answer with another price is older than the saved one.
+          const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
+          if (!isSteamPriceStale(saved) && !samePrice) return;
+          await upsertSteamPriceRow({
+            appid,
+            currency: fresh.currency ?? "USD",
+            initial: fresh.initial ?? fresh.final ?? 0,
+            final: fresh.final ?? fresh.initial ?? 0,
+            discountPercent: fresh.discountPercent ?? 0,
+            lastFetchedISO: fresh.lastFetchedISO ?? now(),
+          });
         });
       },
     }),

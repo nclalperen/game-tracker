@@ -10,7 +10,7 @@ import {
   isOpenCriticRefusal,
   useEnrichmentRunner,
 } from "@/state/enrichmentRunner";
-import { getSteamRegion } from "@/state/steamRegion";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
@@ -49,18 +49,28 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
 async function updatePrices(onProgress: Progress): Promise<number> {
   const rows = await db.library.toArray();
   let updated = 0;
+  let lastError: unknown = null;
   for (const [index, row] of rows.entries()) {
     onProgress(index + 1, rows.length);
-    const identity = await db.identities.get(row.identityId);
-    if (!identity?.appid) continue;
+    const appid = (await db.identities.get(row.identityId))?.appid;
+    if (!appid) continue;
     // Read for each game, because the region can be changed while this runs.
-    const price = await getPrice(identity.appid, await getSteamRegion(), { fresh: true }).catch(() => null);
-    if (!price) continue;
-    const { currency, initial, final, discountPercent, lastFetchedISO } = price;
-    await upsertSteamPriceRow({ appid: identity.appid, currency, initial, final, discountPercent, lastFetchedISO });
-    await fillMissingPrice(row.id, final / 100, currency);
-    updated++;
+    const region = await getSteamRegion();
+    try {
+      const price = await getPrice(appid, region, { fresh: true });
+      if (!price) continue;
+      const { currency, initial, final, discountPercent, lastFetchedISO } = price;
+      const saved = await saveForRegion(region, async () => {
+        await upsertSteamPriceRow({ appid, currency, initial, final, discountPercent, lastFetchedISO });
+        await fillMissingPrice(row.id, final / 100, currency);
+      });
+      if (saved) updated++;
+    } catch (error) {
+      console.error("Price update failed for", row.id, error);
+      lastError = error;
+    }
   }
+  if (lastError && !updated) throw new Error("Steam could not be reached. Check your internet connection and try again.");
   return updated;
 }
 

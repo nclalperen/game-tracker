@@ -14,7 +14,7 @@ import {
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { getKeyStatuses, isMissingKeyError } from "@/state/apiKeys";
-import { getSteamRegion } from "@/state/steamRegion";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { isSourceRefused } from "@/utils/sourceErrors";
@@ -203,10 +203,18 @@ class EnrichmentRunner {
     return this.mcIndexPromise;
   }
 
-  private async applySteamPrice(row: InternalRow, price: number, currency: string) {
+  /** Uses a price that is from `region`, unless another region was chosen meanwhile. `store` also saves it as today's. */
+  private async applySteamPrice(row: InternalRow, region: string, price: number, currency: string, store = false) {
     if (!Number.isFinite(price)) return;
     try {
-      await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
+      const used = await saveForRegion(region, async () => {
+        await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
+        if (store) await saveSteamPrice(row.appid!, price, currency);
+      });
+      if (!used) {
+        appendMessage(row, "Steam price: left out, because the region was changed.");
+        return;
+      }
       const saved = await db.library.get(row.id);
       row.price = saved?.price ?? null;
       row.currencyCode = saved?.currencyCode ?? null;
@@ -604,15 +612,18 @@ class EnrichmentRunner {
     identityPlatform: string | undefined,
   ): Promise<"done" | "paused" | "fallback"> {
     if (row.appid) {
+      const cachedRegion = await getSteamRegion();
+      let region = cachedRegion;
       const stored = await getSteamPriceRow(row.appid);
       // Older versions stored whole units here. A fraction gives such a row away, so ask Steam again.
       const cachedPrice = stored && Number.isInteger(stored.final) ? stored : undefined;
       if (cachedPrice && !isSteamPriceStale(cachedPrice)) {
-        await this.applySteamPrice(row, cachedPrice.final / 100, cachedPrice.currency);
+        await this.applySteamPrice(row, cachedRegion, cachedPrice.final / 100, cachedPrice.currency);
       } else {
         const steam = await this.tryWithRetries("steam", row, async () => {
           await this.awaitBudget("steam");
-          return fetchSteamPrice(row.appid!, await getSteamRegion());
+          region = await getSteamRegion();
+          return fetchSteamPrice(row.appid!, region);
         });
         if (steam.kind === "paused") {
           row.status = "paused";
@@ -623,18 +634,13 @@ class EnrichmentRunner {
         if (steam.kind === "ok") {
           if (steam.value) {
             const { price, currency } = steam.value;
-            await this.applySteamPrice(row, price, currency);
-            try {
-              await saveSteamPrice(row.appid!, price, currency);
-            } catch (_err) {
-              // Ignore Dexie write failures.
-            }
+            await this.applySteamPrice(row, region, price, currency, true);
           } else {
             appendMessage(row, "Steam price: not found after retries.");
           }
         } else if (steam.kind === "error") {
           if (cachedPrice) {
-            await this.applySteamPrice(row, cachedPrice.final / 100, cachedPrice.currency);
+            await this.applySteamPrice(row, cachedRegion, cachedPrice.final / 100, cachedPrice.currency);
             appendMessage(row, "Steam price: using cached value.");
           } else {
             appendMessage(row, steam.message);

@@ -8,6 +8,7 @@ import {
   replaceSteamRecentRows,
   setSetting,
   upsertWishlist,
+  withoutSteamAmounts,
   type EnrichStatus,
   type SteamOwnedRow,
   type SteamRecentRow,
@@ -18,7 +19,7 @@ import {
   type EnrichRow,
   type RunnerSnapshot,
 } from "@/state/enrichmentRunner";
-import { getSteamRegion, setSteamRegion as saveSteamRegion } from "@/state/steamRegion";
+import { getSteamRegion, saveForRegion, setSteamRegion as saveSteamRegion } from "@/state/steamRegion";
 import { isTauri } from "@/desktop/bridge";
 import {
   ensureSteamId,
@@ -272,7 +273,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           lastFetchedISO: timestamp,
         };
       });
-      await upsertWishlist(items);
+      const saved = await saveForRegion(region, () => upsertWishlist(items));
+      // The region was changed during the sync: keep the games, but not the other region's prices.
+      if (!saved) await upsertWishlist(items.map(withoutSteamAmounts));
       updateWishlistSync("Wishlist saved.", { current: items.length, total: items.length });
       setWishlistSummary({
         count: items.length,
