@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { modalSessionMinutes, planSessions } from "../finishPlanner";
+import { modalSessionMinutes, planSessions, sittingMinutes, splitIntoSittings } from "../finishPlanner";
 
 describe("modalSessionMinutes", () => {
   it("returns 0 when no valid sessions", () => {
@@ -49,10 +49,85 @@ describe("planSessions", () => {
     expect(plan.steps.reduce((sum, step) => sum + step.minutes, 0)).toBe(360);
   });
 
-  it("caps sessions and distributes remainder", () => {
-    const plan = planSessions(12, 30);
-    expect(plan.steps.length).toBeLessThanOrEqual(5);
-    expect(plan.steps[plan.steps.length - 1].minutes).toBeGreaterThanOrEqual(plan.steps[0].minutes);
+  const minutesOf = (hours: number, modal: number) => planSessions(hours, modal).steps.map((step) => step.minutes);
+
+  it("plans a very short game as one sitting", () => {
+    expect(minutesOf(0.5, 60)).toEqual([30]);
+  });
+
+  it("does not split a short game into more sittings than it needs", () => {
+    expect(minutesOf(2, 60)).toEqual([60, 60]);
+  });
+
+  it("keeps the usual session for 20 h left", () => {
+    expect(minutesOf(20, 60)).toEqual(new Array(20).fill(60));
+  });
+
+  it("keeps the usual session for 60 h left", () => {
+    expect(minutesOf(60, 60)).toEqual(new Array(60).fill(60));
+  });
+
+  it("keeps the usual session for 100 h left", () => {
+    const minutes = minutesOf(100, 45);
+    expect(minutes).toHaveLength(133);
+    expect(minutes.slice(0, -1).every((value) => value === 45)).toBe(true);
+    expect(minutes[132]).toBe(60);
+    expect(minutes.reduce((sum, value) => sum + value, 0)).toBe(100 * 60);
+  });
+
+  it("adds a small leftover to the last sitting and gives a larger one its own", () => {
+    expect(minutesOf(1.25, 60)).toEqual([75]);
+    expect(minutesOf(1.5, 60)).toEqual([60, 30]);
+    expect(minutesOf(3.5, 180)).toEqual([210]);
+    expect(minutesOf(4, 180)).toEqual([180, 60]);
+  });
+
+  it("covers all the time left and never plans a marathon", () => {
+    for (const hours of [0.1, 0.5, 1, 3.3, 7.75, 20, 60, 100, 250]) {
+      for (const modal of [0, 1, 20, 38, 45, 60, 90, 180, 700]) {
+        const plan = planSessions(hours, modal);
+        const total = plan.steps.reduce((sum, step) => sum + step.minutes, 0);
+        expect(total).toBe(plan.totalMinutes);
+        expect(Math.max(...plan.steps.map((step) => step.minutes))).toBeLessThanOrEqual(210);
+      }
+    }
+  });
+
+  it("falls back to an hour when no session is recorded", () => {
+    expect(minutesOf(3, 0)).toEqual([60, 60, 60]);
+  });
+
+  it("spaces dates by the requested pace", () => {
+    const now = new Date(2026, 11, 21, 20, 0).getTime();
+    const days = (perWeek?: number) =>
+      planSessions(4, 60, { now, sessionsPerWeek: perWeek }).steps.map((step) =>
+        new Date(step.dateSuggestion!).getDate(),
+      );
+    expect(days()).toEqual([21, 23, 25, 27]);
+    expect(days(7)).toEqual([21, 22, 23, 24]);
+    expect(days(1)).toEqual([21, 28, 4, 11]);
+  });
+
+  it("stays bounded when the length data is absurd", () => {
+    expect(planSessions(1_000_000, 45).steps).toHaveLength(1000);
   });
 });
 
+describe("sittingMinutes", () => {
+  it("keeps a normal session and bounds the extremes", () => {
+    expect(sittingMinutes(45)).toBe(45);
+    expect(sittingMinutes(3)).toBe(20);
+    expect(sittingMinutes(840)).toBe(180);
+  });
+
+  it("uses an hour when there is nothing to go on", () => {
+    expect([0, -5, Number.NaN, null, undefined].map((value) => sittingMinutes(value))).toEqual([60, 60, 60, 60, 60]);
+  });
+});
+
+describe("splitIntoSittings", () => {
+  it("returns nothing for invalid input", () => {
+    expect(splitIntoSittings(0, 60)).toEqual([]);
+    expect(splitIntoSittings(60, 0)).toEqual([]);
+  });
+});
