@@ -1,0 +1,325 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { comparable, dumpStores } from "./data-helpers";
+
+type Commands = Record<string, unknown>;
+
+/** What the desktop side says. A `throws` is an error; the Steam ID in Settings is a profile name. */
+const ANSWERS: Commands = {
+  secrets_status: Object.fromEntries(
+    ["rawg", "steam", "opencritic"].map((name) => [name, { set: name !== "rawg", hint: null, source: name === "rawg" ? null : "store" }]),
+  ),
+  secrets_read: { throws: { code: "missing_key", provider: "rawg", message: "Add your RAWG key in Settings first." } },
+  sessions_supported_cmd: false,
+  get_opencritic_score: 92.6,
+  get_steam_price_try: { price: 6.24, currency: "USD" },
+  hltb_search: { main_median_hours: 9, source: "hltb" },
+  steam_resolve_vanity: "76561190000000001",
+  steam_get_owned_games: [{ appid: 1145360, name: "Hades", playtime_forever_min: 1500, playtime_2weeks_min: 60, rtime_last_played: 1760000000, has_visible_stats: true }],
+  steam_get_player_achievements: { steamid: "76561190000000001", appid: 1145360, unlocked: 3, total: 49, items: [] },
+  steam_get_recently_played: [{ appid: 1145360, name: "Hades", playtime_2weeks_min: 60, playtime_forever_min: 1500 }],
+};
+
+const LOOKUPS = ["OpenCritic score", "Metacritic score", "HowLongToBeat hours", "IGDB data", "Steam price", "Steam playtime"];
+
+type Game = { title?: string; game?: object; entry?: object };
+
+/** The game from the planner's measurements, with every field filled in. */
+const FILLED: Game = {
+  game: { ttbMedianMainH: 33, ttbSource: "manual", mcScore: 77, criticScoreSource: "metacritic" },
+  entry: { accountId: "epic", price: 12.5, currencyCode: "EUR", ttbMedianMainH: 33, mcScore: 77 },
+};
+
+/** Opens the library with one game and the edit window on it. Answers wait while `window.__hold` is set. */
+async function openEditor(page: Page, { title = "Hades", game, entry }: Game = {}, answers: Commands = {}) {
+  await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+  await page.addInitScript((answers) => {
+    localStorage.setItem("oc_enabled", "1");
+    localStorage.setItem("igdb_enabled", "1");
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command.startsWith("plugin:")) return null;
+          if (!(command in answers)) throw `${command} is not mocked`;
+          while ((window as any).__hold) await new Promise((done) => setTimeout(done, 20));
+          const answer = answers[command] as { throws?: unknown } | null;
+          if (answer && typeof answer === "object" && "throws" in answer) throw answer.throws;
+          return answer;
+        },
+      },
+    });
+  }, { ...ANSWERS, ...answers } as Record<string, unknown>);
+  await page.goto("/");
+  await page.evaluate(
+    async ([title, game, entry]) => {
+      const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+      await db.settings.put({ key: "steam.myId", value: "zzyx-fan" });
+      await db.accounts.put({ id: "epic", label: "Epic", platform: "PC" });
+      await db.identities.put({ id: "g", title, platform: "PC", appid: 1145360, ...game });
+      await db.library.put({ id: "e", identityId: "g", memberId: "everyone", status: "Backlog", ...entry });
+      const plannedISO = "2026-01-01T00:00:00.000Z";
+      await db.plans.add({ identityId: "g", createdAtISO: plannedISO, updatedAtISO: plannedISO, doneCount: 0, steps: [{ minutes: 60, done: false }] });
+    },
+    [title, game, entry] as const,
+  );
+  await page.reload();
+  return reopen(page);
+}
+
+async function reopen(page: Page) {
+  await page.getByRole("button", { name: /^Edit / }).first().click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByLabel("Steam app ID or store address")).not.toHaveValue("");
+  return dialog;
+}
+
+const lookUp = (dialog: Locator, name: string) => dialog.getByRole("button", { name, exact: true }).click();
+/** The label around a list also holds its options, so a list is found by its role. */
+const field = (dialog: Locator, label: string) =>
+  dialog.getByLabel(label, { exact: true }).or(dialog.getByRole("combobox", { name: label }));
+const status = (dialog: Locator) => dialog.getByRole("status");
+const everything = async (page: Page) => comparable(await dumpStores(page));
+
+async function save(dialog: Locator) {
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
+/** The saved entry and game, without the fields that are not set. */
+async function saved(page: Page) {
+  const { library, identities } = await everything(page);
+  const { id: _entry, identityId: _of, memberId: _who, priceTRY: _old, ...entry } = library[0];
+  const { id: _game, title: _title, platform: _platform, ...game } = identities[0];
+  return { entry, game };
+}
+
+const WAYS: Record<string, (page: Page) => Promise<unknown>> = {
+  Cancel: (page) => page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click(),
+  Close: (page) => page.getByRole("dialog").getByRole("button", { name: "Close" }).click(),
+  Escape: (page) => page.keyboard.press("Escape"),
+};
+
+for (const [kind, game] of [["a filled", FILLED], ["an empty", {}]] as const) {
+  for (const [way, close] of Object.entries(WAYS)) {
+    test(`${way} leaves ${kind} game as it was after every look-up, also one that answers late`, async ({ page }) => {
+      let dialog = await openEditor(page, game);
+      await page.waitForTimeout(500); // The page's own start may still save settings.
+      const before = await everything(page);
+      const leave = async () => {
+        await close(page);
+        await expect(dialog).toBeHidden();
+      };
+
+      for (const name of LOOKUPS) {
+        await lookUp(dialog, name);
+        await expect(status(dialog), name).toHaveText(/Press (Save|“Use it”)/);
+        await leave();
+        expect(await everything(page), name).toEqual(before);
+
+        // The local lists of HowLongToBeat and Metacritic answer at once, so only the others can wait.
+        dialog = await reopen(page);
+        await page.evaluate(() => Object.assign(window, { __hold: true }));
+        await lookUp(dialog, name);
+        await leave();
+        await page.evaluate(() => Object.assign(window, { __hold: false }));
+        await page.waitForTimeout(300);
+        expect(await everything(page), `${name}, late`).toEqual(before);
+        dialog = await reopen(page);
+      }
+
+      await field(dialog, "Steam app ID or store address").fill("https://store.steampowered.com/app/620/Portal_2/");
+      await leave();
+      expect(await everything(page), "Steam app ID").toEqual(before);
+    });
+  }
+}
+
+test("a slow HowLongToBeat answer after Cancel or Save saves nothing", async ({ page }) => {
+  let dialog = await openEditor(page, { ...FILLED, title: "Zzyx Nowhere" });
+  const { game } = await saved(page);
+  for (const button of ["Cancel", "Save"]) {
+    await page.evaluate(() => Object.assign(window, { __hold: true }));
+    await lookUp(dialog, "HowLongToBeat hours");
+    await field(dialog, "Hours to beat").fill("40");
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await page.evaluate(() => Object.assign(window, { __hold: false }));
+    await page.waitForTimeout(400);
+    expect((await saved(page)).game).toEqual({ ...game, ttbMedianMainH: button === "Save" ? 40 : 33 });
+    if (button === "Cancel") dialog = await reopen(page);
+  }
+});
+
+const hoursInDetails = async (page: Page, title: string) => {
+  await page.getByRole("button", { name: title, exact: true }).click();
+  return page.getByRole("article");
+};
+
+test("a look-up fills the empty fields, and Save keeps the values and where they came from", async ({ page }) => {
+  const dialog = await openEditor(page);
+  for (const name of LOOKUPS) {
+    await lookUp(dialog, name);
+    await expect(status(dialog)).toHaveText(/Press Save to keep it\.$/);
+  }
+  await expect(field(dialog, "Hours to beat")).toHaveValue("23.1");
+  await expect(field(dialog, "Status")).toHaveValue("Backlog");
+  await save(dialog);
+  const { entry, game } = await saved(page);
+  expect(entry).toMatchObject({ status: "Backlog", price: 6.24, currencyCode: "USD", playtimeForeverMin: 1500, accountId: "steam", source: "steam" });
+  expect(game).toMatchObject({ ttbMedianMainH: 23.1, ttbSource: "hltb-local", ocScore: 93, mcScore: 93, criticScoreSource: "metacritic" });
+  expect(game.igdbCoverId).toBeTruthy();
+  const stores = await dumpStores(page);
+  expect(stores.settings.find(({ key }) => key === "steam.myId")?.value).toBe("76561190000000001");
+  expect([stores.steamOwned.length, stores.steamRecent.length, stores.steamAchievements.length]).toEqual([1, 1, 1]);
+  await expect((await hoursInDetails(page, "Hades")).getByText("HLTB", { exact: true }).first()).toBeVisible();
+});
+
+test("a filled field stays, and the found value beside it can be taken", async ({ page }) => {
+  let dialog = await openEditor(page, FILLED);
+  const beside = { "OpenCritic score": null, "Metacritic score": "Metacritic says 93.", "HowLongToBeat hours": "HowLongToBeat says 23.1.", "Steam price": "Steam says $6.24.", "Steam playtime": "Steam suggests Playing." };
+  for (const [name, says] of Object.entries(beside)) {
+    await lookUp(dialog, name);
+    await expect(status(dialog)).not.toHaveText("");
+    if (says) await expect(dialog.getByText(says, { exact: true })).toBeVisible();
+  }
+  for (const [label, value] of Object.entries({ Status: "Backlog", "Hours to beat": "33", "Price you paid": "12.5", Currency: "EUR", "OpenCritic score": "93", "Metacritic score": "77" })) {
+    await expect(field(dialog, label), label).toHaveValue(value);
+  }
+  await save(dialog);
+  let { entry, game } = await saved(page);
+  // The account stays, although Steam's playtime was saved.
+  expect(entry).toMatchObject({ status: "Backlog", price: 12.5, currencyCode: "EUR", accountId: "epic", playtimeForeverMin: 1500 });
+  expect(game).toMatchObject({ ttbMedianMainH: 33, ttbSource: "manual", ocScore: 93, mcScore: 77, criticScoreSource: "metacritic" });
+  await expect((await hoursInDetails(page, "Hades")).getByText("Your own", { exact: true }).first()).toBeVisible();
+
+  dialog = await reopen(page);
+  await lookUp(dialog, "HowLongToBeat hours");
+  await dialog.getByRole("button", { name: "Use it" }).click();
+  await expect(field(dialog, "Hours to beat")).toHaveValue("23.1");
+  await expect(field(dialog, "Hours to beat")).toBeFocused();
+  await expect(dialog.getByRole("button", { name: "Use it" })).toHaveCount(0);
+  await lookUp(dialog, "Steam price");
+  await dialog.getByRole("button", { name: "Use it" }).click();
+  await save(dialog);
+  ({ entry, game } = await saved(page));
+  expect(entry).toMatchObject({ price: 6.24, currencyCode: "USD", ttbMedianMainH: 23.1 });
+  expect(game).toMatchObject({ ttbMedianMainH: 23.1, ttbSource: "hltb-local" });
+  await expect(page.getByRole("article").getByText("HLTB", { exact: true }).first()).toBeVisible();
+});
+
+test("a value typed while the answer was on its way stays", async ({ page }) => {
+  const dialog = await openEditor(page, { title: "Zzyx Nowhere" });
+  await page.evaluate(() => Object.assign(window, { __hold: true }));
+  await lookUp(dialog, "HowLongToBeat hours");
+  await field(dialog, "Hours to beat").fill("40");
+  await page.evaluate(() => Object.assign(window, { __hold: false }));
+  await expect(dialog.getByText("HowLongToBeat says 9.", { exact: true })).toBeVisible();
+  await expect(field(dialog, "Hours to beat")).toHaveValue("40");
+  await save(dialog);
+  expect((await saved(page)).game).toMatchObject({ ttbMedianMainH: 40, ttbSource: "manual" });
+});
+
+test("a picked status is not replaced, and the suggested one follows it", async ({ page }) => {
+  const dialog = await openEditor(page);
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText("Steam says you played 25 h. Press Save to keep it.");
+  await expect(dialog.getByText("Steam suggests Playing.")).toBeVisible();
+  await field(dialog, "Status").selectOption("Abandoned");
+  await expect(dialog.getByText(/Steam suggests/)).toHaveCount(0);
+  await save(dialog);
+  expect((await saved(page)).entry).toMatchObject({ status: "Abandoned", playtimeForeverMin: 1500 });
+});
+
+test("the Steam app ID is saved with Save, and playtime found for another number is not", async ({ page }) => {
+  let dialog = await openEditor(page);
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText(/25 h/);
+  await field(dialog, "Steam app ID or store address").fill("Portal 2");
+  await expect(status(dialog)).toHaveText(/changed/);
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(status(dialog)).toHaveText("Enter a Steam app ID or the address of a Steam store page.");
+  await field(dialog, "Steam app ID or store address").fill("https://store.steampowered.com/app/620/Portal_2/");
+  await save(dialog);
+  expect(await saved(page)).toEqual({ entry: { status: "Backlog" }, game: { appid: 620 } });
+
+  // The look-ups ask about the number in the field.
+  dialog = await reopen(page);
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText(/Steam has no playtime for this game/);
+  await field(dialog, "Steam app ID or store address").fill("1145360");
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText(/25 h/);
+});
+
+for (const when of ["before", "during"]) {
+  test(`changing only the status keeps what a look-up found ${when} the open window`, async ({ page }) => {
+    let dialog = await openEditor(page);
+    if (when === "before") await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.evaluate(async () => {
+      const { getEnrichmentRunner } = await import(/* @vite-ignore */ "/src/state/enrichmentRunner.ts" as string);
+      const runner = getEnrichmentRunner();
+      await runner.start([{ id: "e", identityId: "g", title: "Hades", appid: 1145360 }]);
+      while (!runner.getSnapshot().finished) await new Promise((done) => setTimeout(done, 50));
+    });
+    if (when === "before") {
+      dialog = await reopen(page);
+      await expect(field(dialog, "Hours to beat")).toHaveValue("23.1");
+      await expect(field(dialog, "Currency")).toHaveValue("USD");
+    }
+    const found = { ttbMedianMainH: 23.1, ttbSource: "hltb-local", mcScore: 93, criticScoreSource: "metacritic" };
+    const { entry, game } = await saved(page);
+    expect(entry).toMatchObject({ status: "Backlog", price: 6.24, currencyCode: "USD" });
+    expect(game).toMatchObject(found);
+    await field(dialog, "Status").selectOption("Playing");
+    await save(dialog);
+    const after = await saved(page);
+    expect(after.entry).toEqual({ ...entry, status: "Playing" });
+    expect(after.game).toMatchObject(found);
+    for (const fact of ["23.1 h to beat", "$6.24", "Metacritic 93"]) {
+      await expect(page.getByRole("article").getByText(fact, { exact: true })).toBeVisible();
+    }
+  });
+}
+
+test("two critic scores live side by side, and Save without a change saves nothing", async ({ page }) => {
+  const both = { mcScore: 77, ocScore: 80, criticScoreSource: "metacritic" };
+  let dialog = await openEditor(page, { game: both });
+  const before = await saved(page);
+  await save(dialog);
+  expect(await saved(page)).toEqual(before);
+
+  dialog = await reopen(page);
+  await field(dialog, "OpenCritic score").fill("88");
+  await field(dialog, "Hours to beat").fill("5");
+  await field(dialog, "Hours to beat").fill("");
+  await save(dialog);
+  expect(await saved(page)).toEqual({ entry: { status: "Backlog", ocScore: 88 }, game: { ...before.game, ocScore: 88 } });
+  await expect(page.getByRole("article").getByText("Metacritic 77", { exact: true })).toBeVisible();
+});
+
+test("a RAWG score nobody touched keeps its source", async ({ page }) => {
+  const dialog = await openEditor(page, { game: { ocScore: 66, criticScoreSource: "rawg" } });
+  await field(dialog, "Hours to beat").fill("5");
+  await save(dialog);
+  expect((await saved(page)).game).toMatchObject({ ocScore: 66, criticScoreSource: "rawg", ttbMedianMainH: 5, ttbSource: "manual" });
+});
+
+const UNREACHED = { throws: "error sending request for url (https://example.com/?key=made-up)" };
+const REFUSED = { throws: { code: "source_refused", provider: "hltb", message: "HowLongToBeat turned the app away." } };
+
+for (const [name, command, answer, says] of [
+  ["HowLongToBeat hours", "hltb_search", REFUSED, "HowLongToBeat refused the request."],
+  ["HowLongToBeat hours", "hltb_search", UNREACHED, "HowLongToBeat could not be reached. Try again later."],
+  ["HowLongToBeat hours", "hltb_search", { main_median_hours: null }, "HowLongToBeat has no time for this game."],
+  ["Steam price", "get_steam_price_try", UNREACHED, "Steam could not be reached. Try again later."],
+  ["Steam price", "get_steam_price_try", null, "Steam has no price for this game."],
+  ["Steam playtime", "steam_get_owned_games", UNREACHED, "Steam could not be reached. Try again later."],
+  ["OpenCritic score", "get_opencritic_score", UNREACHED, "OpenCritic could not be reached. Try again later."],
+  ["OpenCritic score", "get_opencritic_score", { throws: "OpenCritic HTTP 401 Unauthorized" }, "OpenCritic refused the request. Check your key in Settings."],
+] as const) {
+  test(`${name} says: ${says}`, async ({ page }) => {
+    const dialog = await openEditor(page, { title: "Zzyx Nowhere" }, { [command]: answer });
+    await lookUp(dialog, name);
+    await expect(status(dialog)).toHaveText(says);
+  });
+}
