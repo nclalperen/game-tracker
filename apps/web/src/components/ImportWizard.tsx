@@ -29,20 +29,27 @@ import {
   type SteamRecentlyPlayed,
 } from "@/desktop/steamBridge";
 import {
+  extractTitle,
+  mergeGames,
   normalizeCurrencyCode,
+  normalizeStatus,
   parseAmount,
   readPriceCurrency,
   rowsToEntities,
   type FieldMap,
+  type Games,
   type IncomingRow,
   type Identity,
   type LibraryItem,
+  type MergedGames,
+  type MergeOptions,
   type Account,
   nanoid,
 } from "@tracker/core";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
 import { formatMoney } from "@/utils/currency";
+import { readOwnGames } from "@/utils/seed";
 import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
@@ -81,6 +88,8 @@ type PreviewBundle = {
   skipped?: number;
   /** Library rows from the lines of a plain list that had no link. */
   withoutLink?: string[];
+  /** How the rows are joined with the games that are there already. */
+  merge: MergeOptions;
 };
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -94,6 +103,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [chosenCurrency, setChosenCurrency] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
   const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  /** The library when the review step opened, to say what is new. */
+  const [ownGames, setOwnGames] = useState<Games>({ identities: [], library: [] });
+  const [useFileValues, setUseFileValues] = useState(false);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
@@ -359,100 +371,45 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           installMap.set(install.appId, install);
         }
       });
-      const appIds = owned
-        .map((game) => game.appId)
-        .filter((id): id is number => typeof id === "number" && Number.isFinite(id) && id > 0);
-      const existingIdentities = appIds.length
-        ? await db.identities.where("appid").anyOf(appIds).toArray()
-        : [];
-      const existingByAppId = new Map(existingIdentities.map((identity) => [identity.appid!, identity]));
-      const existingLibrary = existingIdentities.length
-        ? await db.library.where("identityId").anyOf(existingIdentities.map((i) => i.id)).toArray()
-        : [];
-      const libraryByIdentity = new Map<string, LibraryItem>();
-      for (const item of existingLibrary) {
-        const current = libraryByIdentity.get(item.identityId);
-        const accountIsSteam = (item.accountId ?? "").toLowerCase() === STEAM_ACCOUNT_ID;
-        if (!current || (accountIsSteam && (current.accountId ?? "").toLowerCase() !== STEAM_ACCOUNT_ID)) {
-          libraryByIdentity.set(item.identityId, item);
-        }
-      }
-      const identityMap = new Map<string, Identity>();
-      const libraryMap = new Map<string, LibraryItem>();
-      for (const game of owned) {
-        if (!game.appId || game.appId <= 0) continue;
-        const existingIdentity = existingByAppId.get(game.appId);
-        const identityId = existingIdentity?.id ?? `steam-${game.appId}`;
-        const title = (existingIdentity?.title || game.name || `Steam App ${game.appId}`).trim();
-        if (!title) continue;
-        const identity: Identity = existingIdentity
-          ? {
-              ...existingIdentity,
-              title: existingIdentity.title || title,
-              platform: existingIdentity.platform ?? "PC",
-              appid: existingIdentity.appid ?? game.appId,
-            }
-          : {
-              id: identityId,
-              title,
-              platform: "PC",
-              appid: game.appId,
-            };
-        identityMap.set(identity.id, identity);
-        const existingLibraryItem = libraryByIdentity.get(identity.id);
-        const libraryId = existingLibraryItem?.id ?? nanoid();
-        const services = new Set<string>(existingLibraryItem?.services ?? []);
-        services.add("Steam");
-        const lastPlayedISO =
-          game.lastPlayedAt && Number.isFinite(game.lastPlayedAt)
-            ? new Date(game.lastPlayedAt * 1000).toISOString()
-            : existingLibraryItem?.lastPlayedAtISO;
-        const mergedLibrary: LibraryItem = existingLibraryItem
-          ? { ...existingLibraryItem }
-          : {
-              id: libraryId,
-              identityId: identity.id,
-              status: "Owned",
-              memberId: "everyone",
-            };
-        mergedLibrary.id = libraryId;
-        mergedLibrary.identityId = identity.id;
-        const previousAccountId = existingLibraryItem?.accountId ?? null;
-        mergedLibrary.accountId =
-          previousAccountId && previousAccountId.toLowerCase() !== STEAM_ACCOUNT_ID
-            ? previousAccountId
-            : STEAM_ACCOUNT_ID;
-        mergedLibrary.services = Array.from(services);
-        mergedLibrary.source = "steam";
-        mergedLibrary.playtimeForeverMin = game.playtimeForeverMin;
-        mergedLibrary.playtimeTwoWeeksMin = game.playtimeTwoWeeksMin ?? null;
-        mergedLibrary.lastPlayedAtISO = lastPlayedISO;
-        const install = installMap.get(game.appId);
-        if (install) {
-          mergedLibrary.installed = true;
-          mergedLibrary.installPath = install.installPath ?? undefined;
-          mergedLibrary.installDir = install.installDir ?? undefined;
-          mergedLibrary.sizeOnDisk = install.sizeOnDisk ?? undefined;
-        }
-        libraryMap.set(libraryId, mergedLibrary);
-      }
-      const identities = Array.from(identityMap.values());
-      const libraryItems = Array.from(libraryMap.values());
-      if (!libraryItems.length) {
+      const games = owned.filter((game) => game.appId > 0);
+      if (!games.length) {
         setError("Steam library import produced no entries.");
         setSteamImporting(false);
         return;
       }
-      await setSetting("steam.lastSyncAt", timestamp);
-      const identityById = new Map(identities.map((identity) => [identity.id, identity]));
-      const tasks: EnrichRow[] = libraryItems.map((item) => ({
-        id: item.id,
-        identityId: item.identityId,
-        title: identityById.get(item.identityId)?.title ?? "Untitled",
-        appid: identityById.get(item.identityId)?.appid,
+      const identities: Identity[] = games.map((game) => ({
+        id: `steam-${game.appId}`,
+        title: game.name.trim() || `Steam App ${game.appId}`,
+        platform: "PC",
+        appid: game.appId,
       }));
-      setPreview({ identities, library: libraryItems });
-      setPendingEnrichRows(tasks);
+      const libraryItems: LibraryItem[] = games.map((game) => {
+        const install = installMap.get(game.appId);
+        return {
+          id: nanoid(),
+          identityId: `steam-${game.appId}`,
+          status: "Owned",
+          memberId: "everyone",
+          accountId: STEAM_ACCOUNT_ID,
+          services: ["Steam"],
+          source: "steam",
+          playtimeForeverMin: game.playtimeForeverMin,
+          playtimeTwoWeeksMin: game.playtimeTwoWeeksMin ?? null,
+          lastPlayedAtISO: game.lastPlayedAt ? new Date(game.lastPlayedAt * 1000).toISOString() : undefined,
+          ...(install
+            ? {
+                installed: true,
+                installPath: install.installPath ?? undefined,
+                installDir: install.installDir ?? undefined,
+                sizeOnDisk: install.sizeOnDisk ?? undefined,
+              }
+            : {}),
+        };
+      });
+      await setSetting("steam.lastSyncAt", timestamp);
+      setOwnGames(await readOwnGames());
+      setPreview({ identities, library: libraryItems, merge: { mode: "refresh", anyMember: true } });
+      setLeftOut(new Set());
       setFileName("Steam owned games");
       setRawRows([]);
       setFieldMap({});
@@ -465,7 +422,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
   };
 
-  const buildPreview = () => {
+  const buildPreview = async () => {
     if (!rawRows.length) {
       setError("No rows loaded.");
       return;
@@ -485,16 +442,17 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         setError("Import produced no library rows.");
         return;
       }
-      setPreview(bundle);
+      setOwnGames(await readOwnGames());
+      setUseFileValues(false);
+      setPreview({
+        ...bundle,
+        merge: {
+          mode: "fill",
+          anyMember: !fieldMap.memberId,
+          statusUnknown: rowsWithoutStatus(rawRows, fieldMap, bundle.library),
+        },
+      });
       setLeftOut(new Set());
-      const identityById = new Map(bundle.identities.map((i) => [i.id, i] as const));
-      const tasks: EnrichRow[] = bundle.library.map((item) => ({
-        id: item.id,
-        identityId: item.identityId,
-        title: identityById.get(item.identityId)?.title ?? "Untitled",
-        appid: identityById.get(item.identityId)?.appid,
-      }));
-      setPendingEnrichRows(tasks);
       setStep("review");
       setError(null);
     } catch (err: any) {
@@ -506,15 +464,22 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     if (!preview) return;
     setImporting(true);
     setError(null);
-    const library = preview.library.filter((item) => !leftOut.has(item.id));
-    const used = new Set(library.map((item) => item.identityId));
-    const identities = preview.identities.filter((identity) => used.has(identity.id));
     try {
-      await db.transaction("rw", db.identities, db.library, async () => {
-        await db.identities.bulkPut(identities);
-        await db.library.bulkPut(library);
+      const merged = await db.transaction("rw", db.identities, db.library, async () => {
+        const result = mergePreview(preview, await readOwnGames(), leftOut, useFileValues);
+        await db.identities.bulkPut(result.identities);
+        await db.library.bulkPut(result.library);
+        return result;
       });
-      setPendingEnrichRows((rows) => rows.filter((row) => !leftOut.has(row.id)));
+      const identityById = new Map(merged.identities.map((identity) => [identity.id, identity]));
+      setPendingEnrichRows(
+        merged.library.map((item) => ({
+          id: item.id,
+          identityId: item.identityId,
+          title: identityById.get(item.identityId)?.title ?? "Untitled",
+          appid: identityById.get(item.identityId)?.appid,
+        })),
+      );
       if (onImported) {
         await onImported();
       }
@@ -540,6 +505,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
   }, [pendingEnrichRows, snapshot.sessionId, start, steamRegion]);
+
+  const merged = useMemo(
+    () => (step === "review" && preview ? mergePreview(preview, ownGames, leftOut, useFileValues) : null),
+    [step, preview, ownGames, leftOut, useFileValues],
+  );
 
   const stepIndex = STEPS.indexOf(step);
 
@@ -593,9 +563,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           />
         )}
 
-        {step === "review" && preview && (
+        {step === "review" && preview && merged && (
           <ReviewStep
             preview={preview}
+            merged={merged}
+            useFileValues={useFileValues}
+            onUseFileValuesChange={setUseFileValues}
             leftOut={leftOut}
             onLeftOutChange={setLeftOut}
             onBack={() => setStep("map")}
@@ -855,6 +828,9 @@ function MapStep({
 
 function ReviewStep({
   preview,
+  merged,
+  useFileValues,
+  onUseFileValuesChange,
   leftOut,
   onLeftOutChange,
   onBack,
@@ -864,6 +840,10 @@ function ReviewStep({
   onAutoStartChange,
 }: {
   preview: PreviewBundle;
+  /** What the import will do to the library. */
+  merged: MergedGames;
+  useFileValues: boolean;
+  onUseFileValuesChange: (value: boolean) => void;
   /** Ids of the library rows that will not be imported. */
   leftOut: ReadonlySet<string>;
   onLeftOutChange: (ids: ReadonlySet<string>) => void;
@@ -893,6 +873,34 @@ function ReviewStep({
           ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
           : ""}
       </p>
+
+      <div className="space-y-2 text-sm">
+        <p>
+          <strong>{describeMerge(merged)}</strong>
+          {merged.repeated
+            ? ` ${merged.repeated} ${merged.repeated === 1 ? "row repeats a game" : "rows repeat games"} in this file and will be joined with it.`
+            : ""}
+        </p>
+        {!merged.knownGames ? null : preview.merge.mode === "refresh" ? (
+          <p className="text-zinc-600">Games you have keep their title, price and status. Steam updates the hours played.</p>
+        ) : (
+          <div>
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={useFileValues}
+                onChange={(event) => onUseFileValuesChange(event.target.checked)}
+              />
+              Use the file's values for games I already have
+            </label>
+            <p className="text-zinc-600">
+              {useFileValues
+                ? "What the file says replaces what you have, titles included."
+                : "What you have stays. Only empty fields are filled from the file."}
+            </p>
+          </div>
+        )}
+      </div>
 
       {unsure.length ? (
         <fieldset className="space-y-1 text-sm">
@@ -1230,6 +1238,40 @@ function statusLabel(status: EnrichStatus) {
     default:
       return status;
   }
+}
+
+function mergePreview(
+  preview: PreviewBundle,
+  own: Games,
+  leftOut: ReadonlySet<string>,
+  useFileValues: boolean,
+): MergedGames {
+  const library = preview.library.filter((item) => !leftOut.has(item.id));
+  const { merge } = preview;
+  return mergeGames(
+    own,
+    { identities: preview.identities, library },
+    { ...merge, mode: merge.mode === "fill" && useFileValues ? "replace" : merge.mode },
+  );
+}
+
+function describeMerge({ newGames, knownGames, addedEntries }: MergedGames): string {
+  const news = `${newGames} ${newGames === 1 ? "game is" : "games are"} new`;
+  if (!knownGames) return `${news}.`;
+  const added = addedEntries
+    ? ` ${addedEntries} more ${addedEntries === 1 ? "entry is" : "entries are"} added to them, for another store or member.`
+    : "";
+  return `${news}, and you already have ${knownGames}.${added}`;
+}
+
+/** The rows that got the usual status because the file names none that is known. */
+function rowsWithoutStatus(rows: IncomingRow[], map: FieldMap, library: LibraryItem[]): Set<string> {
+  const text = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
+  // Rows without a title are left out of the library, and the others keep their order.
+  const titled = rows.filter((row) => extractTitle(text(row, map.title)));
+  return new Set(
+    library.filter((_item, index) => !normalizeStatus(text(titled[index] ?? {}, map.status))).map((item) => item.id),
+  );
 }
 
 function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
