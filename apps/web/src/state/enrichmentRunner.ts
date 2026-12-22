@@ -51,6 +51,8 @@ export type RunnerSnapshot = {
   isDesktop: boolean;
   phase: RunnerPhase;
   halted: boolean;
+  /** Whether nothing goes on until the import review is left. */
+  waitsForReview: boolean;
 };
 
 type Listener = () => void;
@@ -64,6 +66,8 @@ type InternalRow = EnrichRowSnapshot & {
     oc: number;
   };
   stage: EnrichRowStage;
+  /** The scores that the game had when it was first read, as text. Another one since is not from here, and stays. */
+  scoresAtRead?: string;
 };
 
 /** Higher values win; enforces Metacritic > OpenCritic > RAWG precedence. */
@@ -86,10 +90,12 @@ const enum TtbPriority {
 /**
  * Store today's Steam price in cents. The look-up only knows the final price, so the discount comes
  * from the stored row, if it has this same price. Otherwise it stays unknown, and the details ask for it.
+ * A price from after `answeredISO` stays.
  */
-async function saveSteamPrice(appid: number, price: number, currency: string): Promise<void> {
+async function saveSteamPrice(appid: number, price: number, currency: string, answeredISO: string): Promise<void> {
   const final = Math.round(price * 100);
   const stored = await getSteamPriceRow(appid);
+  if (stored && stored.lastFetchedISO > answeredISO) return;
   const same = stored?.final === final && stored.currency === currency ? stored : undefined;
   await upsertSteamPriceRow({
     appid,
@@ -97,7 +103,7 @@ async function saveSteamPrice(appid: number, price: number, currency: string): P
     initial: same?.initial ?? null,
     final,
     discountPercent: same?.discountPercent ?? null,
-    lastFetchedISO: new Date().toISOString(),
+    lastFetchedISO: answeredISO,
   });
 }
 
@@ -133,6 +139,8 @@ class EnrichmentRunner {
   private resumeResolvers: Array<() => void> = [];
   /** Tells the loop that games joined, so that they don't wait for the ones being looked up. */
   private gamesJoined = () => {};
+  /** How many games wait with an answer until the import review is left. */
+  private waitingForReview = 0;
   private recent: EnrichRowSummary[] = [];
   private message: string | null = null;
   private finished = false;
@@ -209,20 +217,21 @@ class EnrichmentRunner {
   /** Uses a price that is from `region`, unless another region was chosen meanwhile. `store` also saves it as today's. */
   private async applySteamPrice(row: InternalRow, region: string, price: number, currency: string, store = false) {
     if (!Number.isFinite(price)) return;
+    const answeredISO = new Date().toISOString();
     try {
       let used: boolean;
       let reviewOpened: boolean;
       do {
-        // The import review shows prices, and an import stops if one has changed since. So they wait for it.
-        await noImportReview();
         reviewOpened = false;
         used = await saveForRegion(region, async () => {
+          // The import review shows prices, and an import stops if one has changed since. So they wait for it.
           // A review that opens after this line reads the library once this is saved.
           reviewOpened = isImportReviewOpen();
           if (reviewOpened) return;
           await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
-          if (store) await saveSteamPrice(row.appid!, price, currency);
+          if (store) await saveSteamPrice(row.appid!, price, currency, answeredISO);
         });
+        if (reviewOpened) await this.reviewLeft();
       } while (reviewOpened);
       if (!used) {
         appendMessage(row, "Steam price: left out, because the region was changed.");
@@ -234,6 +243,83 @@ class EnrichmentRunner {
     } catch (_err) {
       // Ignore Dexie write errors for price updates.
     }
+  }
+
+  /** Resolves once no import review is on screen. */
+  private async reviewLeft() {
+    this.waitingForReview++;
+    this.emit();
+    while (isImportReviewOpen()) await importReviewLeft();
+    this.waitingForReview--;
+    this.emit();
+  }
+
+  /** Saves hours that were found, unless the game got some since it was read. Returns whether it saved them. */
+  private async fillHours(row: InternalRow, hours: number, source: Identity["ttbSource"]): Promise<boolean> {
+    try {
+      return await db.transaction("rw", db.identities, db.library, async () => {
+        const identity = await db.identities.get(row.identityId);
+        const given =
+          identity?.ttbMedianMainH ??
+          (identity && (await getOwnPlayTime(identity))) ??
+          (await db.library.get(row.id))?.ttbMedianMainH;
+        if (given != null) {
+          row.ttb = given;
+          row.ttbSource = identity?.ttbSource;
+          return false;
+        }
+        await db.library.update(row.id, { ttbMedianMainH: hours });
+        await db.identities.update(row.identityId, { ttbMedianMainH: hours, ttbSource: source });
+        return true;
+      });
+    } catch (_err) {
+      return true; // Dexie write errors are ignored: the hours were found.
+    }
+  }
+
+  /**
+   * Saves a score that was found, unless the game got one since it was first read, and fills in `details`
+   * where the game has none. Returns whether it saved the score.
+   */
+  private async saveScore(
+    row: InternalRow,
+    score: Partial<Identity>,
+    details: Pick<Partial<Identity>, "platform" | "mcGenres"> = {},
+  ): Promise<boolean> {
+    let saved = true;
+    let reviewOpened: boolean;
+    try {
+      do {
+        reviewOpened = false;
+        await db.transaction("rw", db.identities, db.library, async () => {
+          const identity = await db.identities.get(row.identityId);
+          if (!identity) return;
+          const entry = await db.library.get(row.id);
+          const changes: Partial<Identity> = {};
+          if (details.platform && (!identity.platform || identity.platform === "unknown")) {
+            // The import review shows platforms too.
+            reviewOpened = isImportReviewOpen();
+            if (reviewOpened) return;
+            changes.platform = details.platform;
+          }
+          if (details.mcGenres && !identity.mcGenres?.length) changes.mcGenres = details.mcGenres;
+          saved = scoresOf(identity, entry) === row.scoresAtRead || !hasScore(identity, entry);
+          if (saved) {
+            Object.assign(changes, score);
+            row.scoresAtRead = scoresOf({ ...identity, ...changes }, entry);
+          } else {
+            row.mcScore = identity.mcScore ?? entry?.mcScore ?? null;
+            row.ocScore = row.mcScore != null ? null : (identity.ocScore ?? entry?.ocScore ?? null);
+            row.criticScoreSource = identity.criticScoreSource ?? (row.mcScore != null ? "metacritic" : "opencritic");
+          }
+          await db.identities.update(row.identityId, changes);
+        });
+        if (reviewOpened) await this.reviewLeft();
+      } while (reviewOpened);
+    } catch (_err) {
+      // Dexie write errors are ignored.
+    }
+    return saved;
   }
 
   private async canAskOpenCritic(): Promise<boolean> {
@@ -608,6 +694,7 @@ class EnrichmentRunner {
         if (identity.criticScoreSource && !row.criticScoreSource) {
           row.criticScoreSource = identity.criticScoreSource;
         }
+        row.scoresAtRead ??= scoresOf(identity, await db.library.get(row.id));
       }
     } catch (_err) {
       // Dexie lookup errors are ignored; we rely on best-effort data.
@@ -706,15 +793,7 @@ class EnrichmentRunner {
       try {
         const hours = await lookupLocalHLTB(row.title, identityPlatform);
         if (hours != null && applyTtb(row, hours, "hltb-local")) {
-          try {
-            await db.library.update(row.id, { ttbMedianMainH: hours } as any);
-            await db.identities.update(row.identityId, {
-              ttbMedianMainH: hours,
-              ttbSource: "hltb-local",
-            } as any);
-          } catch (_err) {
-            // Ignore Dexie write errors.
-          }
+          await this.fillHours(row, hours, "hltb-local");
         }
       } catch (_err) {
         console.error("HowLongToBeat lookup failed", _err);
@@ -741,19 +820,12 @@ class EnrichmentRunner {
         const mc = key ? await getMCEntry(key) : undefined;
         if (mc?.score != null && applyCriticScore(row, "metacritic", mc.score)) {
           criticResolved = row.mcScore != null && !Number.isNaN(row.mcScore);
-          const updates: Partial<Identity> = {
-            mcScore: row.mcScore ?? null,
-            criticScoreSource: "metacritic",
-            ocScore: null,
-          };
+          const details: Pick<Partial<Identity>, "platform" | "mcGenres"> = {};
           if ((!identityDoc?.platform || identityDoc.platform === "unknown") && mc.platform) {
             const mapped = canonicalToIdentityPlatform(mc.platform);
             if (mapped) {
+              details.platform = mapped;
               identityPlatform = mapped;
-              // The import review shows platforms too, and the import may fill this one.
-              await noImportReview();
-              const own = (await db.identities.get(row.identityId))?.platform;
-              if (!own || own === "unknown") updates.platform = mapped as any;
             }
           }
           if (
@@ -761,14 +833,10 @@ class EnrichmentRunner {
             Array.isArray(mc.genres) &&
             mc.genres.length
           ) {
-            updates.mcGenres = mc.genres.slice(0, 3);
+            details.mcGenres = mc.genres.slice(0, 3);
           }
-          try {
-            await db.identities.update(row.identityId, updates as any);
-          } catch (_err) {
-            // Non-fatal write failure.
-          }
-          appendMessage(row, "Metacritic (vendor) score cached.");
+          const score: Partial<Identity> = { mcScore: row.mcScore ?? null, criticScoreSource: "metacritic", ocScore: null };
+          if (await this.saveScore(row, score, details)) appendMessage(row, "Metacritic (vendor) score cached.");
         }
       } catch (err) {
         console.warn("Metacritic vendor lookup failed", err);
@@ -815,15 +883,7 @@ class EnrichmentRunner {
         const hours = result?.mainMedianHours ?? null;
         const nextSource = (result?.source ?? "hltb") as Identity["ttbSource"];
         if (hours != null && applyTtb(row, hours, nextSource)) {
-          try {
-            await db.library.update(row.id, { ttbMedianMainH: hours } as any);
-            await db.identities.update(row.identityId, {
-              ttbMedianMainH: hours,
-              ttbSource: nextSource,
-            } as any);
-          } catch (_err) {
-            // Ignore Dexie write errors.
-          }
+          await this.fillHours(row, hours, nextSource);
         } else {
           appendMessage(row, "HowLongToBeat: no play time online.");
         }
@@ -837,16 +897,9 @@ class EnrichmentRunner {
       try {
         const rawg = await ensureRawgDetail(row.title);
         if (rawg?.playtimeHours != null && rawg.playtimeHours > 0 && applyTtb(row, rawg.playtimeHours, "rawg")) {
-          try {
-            await db.library.update(row.id, { ttbMedianMainH: rawg.playtimeHours } as any);
-            await db.identities.update(row.identityId, {
-              ttbMedianMainH: rawg.playtimeHours,
-              ttbSource: "rawg",
-            } as any);
-          } catch (_err) {
-            // Ignore Dexie write errors.
+          if (await this.fillHours(row, rawg.playtimeHours, "rawg")) {
+            appendMessage(row, "HowLongToBeat: estimated via RAWG playtime.");
           }
-          appendMessage(row, "HowLongToBeat: estimated via RAWG playtime.");
         }
       } catch (err) {
         console.warn("RAWG playtime lookup failed", err);
@@ -884,16 +937,12 @@ class EnrichmentRunner {
         const rawg = await ensureRawgDetail(row.title);
         const rawgScore = rawg?.aggregatedScore ?? rawg?.metacriticScore ?? null;
         if (rawgScore != null && applyCriticScore(row, "rawg", rawgScore)) {
-          try {
-            await db.identities.update(row.identityId, {
-              ocScore: row.ocScore ?? undefined,
-              mcScore: row.mcScore ?? undefined,
-              criticScoreSource: "rawg",
-            } as any);
-          } catch (_err) {
-            // Cache write failure is non-fatal.
-          }
-          appendMessage(row, "Critic score from RAWG fallback.");
+          const score: Partial<Identity> = {
+            ocScore: row.ocScore ?? undefined,
+            mcScore: row.mcScore ?? undefined,
+            criticScoreSource: "rawg",
+          };
+          if (await this.saveScore(row, score)) appendMessage(row, "Critic score from RAWG fallback.");
         }
       } catch (err) {
         console.warn("RAWG critic score lookup failed", err);
@@ -930,21 +979,17 @@ class EnrichmentRunner {
       }
       if (oc.kind === "ok") {
         if (oc.value != null && applyCriticScore(row, "opencritic", oc.value)) {
-          try {
-            await db.identities.update(row.identityId, {
-              ocScore: row.ocScore ?? undefined,
-              mcScore: row.mcScore ?? undefined,
-              criticScoreSource: "opencritic",
-            } as any);
-          } catch (_err) {
-            // Ignore Dexie write errors.
-          }
+          const saved = await this.saveScore(row, {
+            ocScore: row.ocScore ?? undefined,
+            mcScore: row.mcScore ?? undefined,
+            criticScoreSource: "opencritic",
+          });
           if (normalizedOcKey === undefined) {
             const normalized = await normalizeTitleKeyAsync(row.title);
             normalizedOcKey = normalized ? normalized : null;
           }
           const norm = normalizedOcKey;
-          if (row.ocScore != null && norm) {
+          if (saved && row.ocScore != null && norm) {
             this.ocLRU.set(norm, row.ocScore);
             if (this.ocLRU.size > this.ocLRUMax) {
               const first = this.ocLRU.keys().next().value as string | undefined;
@@ -1087,6 +1132,10 @@ class EnrichmentRunner {
       isDesktop: isTauri,
       phase: this.phase,
       halted: this.halted,
+      waitsForReview:
+        !this.paused &&
+        this.waitingForReview > 0 &&
+        this.waitingForReview >= Math.min(this.maxConcurrentRows, this.queue.length - completed),
     };
   }
 
@@ -1292,10 +1341,13 @@ function newRow(row: EnrichRow, now: number): InternalRow {
   };
 }
 
-/** Resolves once no import review is on screen. */
-async function noImportReview() {
-  while (isImportReviewOpen()) await importReviewLeft();
-}
+type Scores = { mcScore?: number | null; ocScore?: number | null };
+
+const scoresOf = (identity: Scores, entry?: Scores): string =>
+  JSON.stringify([identity, entry].map((of) => [of?.mcScore ?? null, of?.ocScore ?? null]));
+
+const hasScore = (identity: Scores, entry?: Scores): boolean =>
+  [identity, entry].some((of) => of?.mcScore != null || of?.ocScore != null);
 
 function appendMessage(row: InternalRow, text: string) {
   if (!text) return;
