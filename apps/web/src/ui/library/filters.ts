@@ -95,7 +95,7 @@ export function filterRows(rows: Row[], filters: LibraryFilters): Row[] {
     if (platform && !(row.identity?.platform ?? "").toLowerCase().includes(platform)) return false;
     if (search && !(row.identity?.title ?? "").toLowerCase().includes(search)) return false;
 
-    const rowPrice = row.priceTRY ?? null;
+    const rowPrice = row.price ?? null;
     const rowHours = hoursToBeat(row);
     const { openCritic, metacritic } = criticScores(row);
     const hasScore = openCritic != null || metacritic != null;
@@ -138,11 +138,11 @@ function sortValue(row: Row, field: SortField): string | number | null {
     case "status":
       return row.status;
     case "price":
-      return row.priceTRY ?? null;
+      return row.price ?? null;
     case "ttb":
       return hoursToBeat(row);
     case "pph":
-      return pricePerHour(row.priceTRY, hoursToBeat(row) ?? undefined);
+      return pricePerHour(row.price, hoursToBeat(row) ?? undefined);
     case "oc":
       return criticScores(row).openCritic;
     case "mc":

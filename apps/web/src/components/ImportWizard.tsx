@@ -41,6 +41,7 @@ import {
 } from "@tracker/core";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
+import { formatMoney } from "@/utils/currency";
 import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
@@ -1077,7 +1078,7 @@ function EnrichStep({
                   {(() => {
                     const parts: string[] = [];
                     if (item.currencyCode && item.price != null) {
-                      parts.push(`${item.currencyCode} ${item.price}`);
+                      parts.push(formatMoney(item.price, item.currencyCode));
                     }
                     if (item.ttb != null) {
                       const ttbSourceLabel = (() => {

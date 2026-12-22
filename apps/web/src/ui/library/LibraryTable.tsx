@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { pricePerHour } from "@tracker/core";
-import { formatMoney } from "@/ui/money";
+import { formatMoney } from "@/utils/currency";
 import type { SortField, SortState } from "./filters";
 import { criticScores, hoursToBeat, type Row } from "./rows";
 
@@ -16,7 +16,7 @@ const COLUMNS: Column[] = [
     field: "price",
     label: "Price",
     numeric: true,
-    render: (row) => (row.priceTRY != null ? formatMoney(row.priceTRY, row.currencyCode) : null),
+    render: (row) => (row.price != null ? formatMoney(row.price, row.currencyCode) : null),
   },
   { field: "ttb", label: "Hours to beat", numeric: true, render: hoursToBeat },
   {
@@ -24,7 +24,7 @@ const COLUMNS: Column[] = [
     label: "Price per hour",
     numeric: true,
     render: (row) => {
-      const value = pricePerHour(row.priceTRY, hoursToBeat(row) ?? undefined);
+      const value = pricePerHour(row.price, hoursToBeat(row) ?? undefined);
       return value != null && row.currencyCode ? formatMoney(value, row.currencyCode) : null;
     },
   },

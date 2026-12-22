@@ -1,15 +1,7 @@
 import { normalizeCurrencyCode } from "@tracker/core";
 
-const SYMBOLS: Record<string, string> = {
-  USD: "$",
-  EUR: "€",
-  GBP: "£",
-  AUD: "A$",
-  CAD: "C$",
-  TRY: "TRY",
-  JPY: "¥",
-  BRL: "R$",
-};
+/** Shown with their short sign everywhere. "$" stays with the browser, which tells US from other dollars. */
+const SHORT_SIGNS = new Set(["EUR", "GBP", "JPY", "TRY"]);
 
 /** Offered in pickers. Any other ISO 4217 code still displays correctly. */
 const PICKER_CODES = [
@@ -17,19 +9,13 @@ const PICKER_CODES = [
   "JPY", "KRW", "MXN", "NOK", "NZD", "PLN", "RON", "SEK", "UAH", "ZAR",
 ];
 
-export function formatCurrencySymbol(code?: string | null): string | null {
-  if (!code) return null;
-  const upper = code.toUpperCase();
-  return SYMBOLS[upper] ?? upper;
-}
-
-/** Format an amount for display. Without a currency it shows the bare number, never a guess. */
-export function formatMoney(amount?: number | null, currency?: string | null): string | null {
-  if (amount == null || !Number.isFinite(amount)) return null;
+/** A price for display, such as "€15" or "₺299.90". Without a currency it says so and never guesses one. */
+export function formatMoney(amount: number, currency?: string | null): string {
   const digits = { minimumFractionDigits: Number.isInteger(amount) ? 0 : 2, maximumFractionDigits: 2 };
   const code = normalizeCurrencyCode(currency);
-  if (!code) return amount.toLocaleString(undefined, digits);
-  return new Intl.NumberFormat(undefined, { style: "currency", currency: code, ...digits }).format(amount);
+  if (!code) return `${amount.toLocaleString(undefined, digits)} (no currency)`;
+  const currencyDisplay = SHORT_SIGNS.has(code) ? "narrowSymbol" : "symbol";
+  return new Intl.NumberFormat(undefined, { style: "currency", currency: code, currencyDisplay, ...digits }).format(amount);
 }
 
 export function formatPriceFromMinor(currency: string | null, amountMinor: number | null): string | null {

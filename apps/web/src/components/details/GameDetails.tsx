@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { pricePerHour } from "@tracker/core";
 import GameCover from "@/components/GameCover";
 import { useVendorFlag } from "@/state/vendorFlags";
-import { formatMoney } from "@/ui/money";
+import { formatMoney } from "@/utils/currency";
 import FinishPlanner from "./FinishPlanner";
 import RawgNotice from "./RawgNotice";
 import { AchievementsTab, MediaTab, NewsTab, OverviewTab, StoresTab } from "./tabs";
@@ -110,8 +110,8 @@ export default function GameDetails({
 
   const steamPrice = data?.steamPrice ?? null;
   const paid =
-    primaryEntry?.priceTRY != null && Number.isFinite(Number(primaryEntry.priceTRY))
-      ? { amount: Number(primaryEntry.priceTRY), currency: primaryEntry.currencyCode ?? null }
+    primaryEntry?.price != null && Number.isFinite(Number(primaryEntry.price))
+      ? { amount: Number(primaryEntry.price), currency: primaryEntry.currencyCode ?? null }
       : null;
   const valuePerHour = useMemo(() => {
     const price = paid?.currency ? paid : steamPrice;

@@ -3,10 +3,11 @@ import { flags, normalizeTitle, type Identity, type LibraryItem, type Status } f
 import Modal from "@/components/Modal";
 import { DataInspector } from "@/components/DataInspector";
 import { getMCEntry, loadMCIndex, mcKey } from "@/data/metacriticIndex";
-import { db } from "@/db";
+import { db, getPriceCurrency } from "@/db";
 import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { useHLTB } from "@/hooks/useHLTB";
 import { useIGDB } from "@/hooks/useIGDB";
+import { currencyOptions } from "@/utils/currency";
 import { invalidateGameDetails } from "./detailsModule";
 import { criticScores, hoursToBeat, notifyLibraryChanged, STATUSES, type Row } from "./rows";
 import { findSteamPrice, syncSteamPlaytime } from "./steamSync";
@@ -23,7 +24,7 @@ type Draft = {
 function toDraft(row: Row): Draft {
   return {
     status: row.status,
-    price: row.priceTRY ?? null,
+    price: row.price ?? null,
     currency: row.currencyCode ?? "",
     hours: hoursToBeat(row),
     ...criticScores(row),
@@ -33,10 +34,6 @@ function toDraft(row: Row): Draft {
 function parseAppId(input: string): number | null {
   const match = input.trim().match(/^(\d+)$|store\.steampowered\.com\/app\/(\d+)/i);
   return match ? Number(match[1] ?? match[2]) : null;
-}
-
-function currencyCodes(current: string): string[] {
-  return [...new Set(["TRY", "USD", "EUR", "GBP", current])].filter(Boolean);
 }
 
 function NumberField({
@@ -95,6 +92,19 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const patch = (changes: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...changes }));
 
   useEffect(() => setAppidInput(appid ? String(appid) : ""), [appid]);
+
+  // Only a new price takes the usual currency. A saved price without one stays that way until the person says.
+  const hadPrice = row.price != null;
+  useEffect(() => {
+    if (hadPrice) return;
+    let cancelled = false;
+    void getPriceCurrency().then((code) => {
+      if (!cancelled && code) setDraft((prev) => (prev.currency ? prev : { ...prev, currency: code }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hadPrice]);
 
   const store = async (item: Partial<LibraryItem>, game: Partial<Identity> = {}) => {
     if (Object.keys(item).length) await db.library.update(row.id, item);
@@ -155,7 +165,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     const found = appid ? await findSteamPrice(appid) : null;
     if (!found) return "Steam has no price for this game.";
     patch({ price: found.price, currency: found.currency });
-    await store({ priceTRY: found.price, currencyCode: found.currency });
+    await store({ price: found.price, currencyCode: found.currency });
     return "Steam price saved.";
   };
 
@@ -191,7 +201,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     await store(
       {
         status,
-        priceTRY: price ?? undefined,
+        price: price ?? undefined,
         currencyCode: (price != null && currency) || undefined,
         ttbMedianMainH: hours ?? undefined,
         ocScore: keptOpenCritic ?? undefined,
@@ -252,12 +262,13 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
             <select
               className="select"
               value={draft.currency}
-              required={draft.price != null}
               onChange={(event) => patch({ currency: event.target.value })}
             >
-              <option value="">Choose…</option>
-              {currencyCodes(draft.currency).map((code) => (
-                <option key={code}>{code}</option>
+              <option value="">Not set</option>
+              {currencyOptions(draft.currency).map(({ code, label }) => (
+                <option key={code} value={code}>
+                  {label}
+                </option>
               ))}
             </select>
           </Labelled>

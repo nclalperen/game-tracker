@@ -11,7 +11,7 @@ import {
   type DealView,
 } from "@/db";
 import { listDealViews } from "@/deals/derive";
-import { formatCurrencySymbol, formatPriceFromMinor } from "@/utils/currency";
+import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
 
 type WishlistGroup = {
   appid: number;
@@ -289,7 +289,7 @@ export default function WishlistPage(): JSX.Element {
                     </td>
                     <td className="px-4 py-3 align-top">
                       {deal?.valuePerHour != null && deal.currency
-                        ? `${formatCurrencySymbol(deal.currency) ?? deal.currency} ${deal.valuePerHour}`
+                        ? formatMoney(deal.valuePerHour, deal.currency)
                         : "—"}
                     </td>
                     <td className="px-4 py-3 align-top">{formatDate(lastFetched)}</td>

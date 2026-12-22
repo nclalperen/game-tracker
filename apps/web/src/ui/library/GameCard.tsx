@@ -5,7 +5,7 @@ import GameCover from "@/components/GameCover";
 import { getCachedRawgDetail } from "@/data/rawgCache";
 import type { RawgGameCache } from "@/db";
 import { ErrorBoundary } from "@/ui/ErrorBoundary";
-import { formatMoney } from "@/ui/money";
+import { formatMoney } from "@/utils/currency";
 import { prefetchGameDetails } from "./detailsModule";
 import { criticScores, hoursToBeat, type GameGroup, type Row } from "./rows";
 import { inferStore, STORE_NAMES } from "./store";
@@ -23,7 +23,7 @@ function formatHours(minutes?: number | null): string | null {
 /** Only facts that are known. A missing value is left out, not shown as a dash. */
 function describe(entry: Row, playingNow: boolean): string[] {
   const hours = hoursToBeat(entry);
-  const price = entry.priceTRY;
+  const price = entry.price;
   const perHour = pricePerHour(price, hours ?? undefined);
   const { metacritic, openCritic } = criticScores(entry);
   const played = formatHours(entry.playtimeForeverMin);
