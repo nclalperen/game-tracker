@@ -86,7 +86,7 @@ export default function CardGrid<T>({
             ref={virtualizer.measureElement}
             data-index={virtualRow.index}
             role="presentation"
-            className="absolute left-0 top-0 grid w-full items-start justify-center"
+            className="card-grid__row absolute left-0 top-0 grid w-full items-start justify-center"
             style={{
               gap,
               gridTemplateColumns: `repeat(${columns}, minmax(0, ${cardWidth}px))`,

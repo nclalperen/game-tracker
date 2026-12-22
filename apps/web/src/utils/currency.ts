@@ -18,6 +18,11 @@ export function formatMoney(amount: number, currency?: string | null): string {
   return new Intl.NumberFormat(undefined, { style: "currency", currency: code, currencyDisplay, ...digits }).format(amount);
 }
 
+/** What the person paid for a game. Nothing paid reads "Free", with or without a currency. */
+export function formatPaid(amount: number, currency?: string | null): string {
+  return amount === 0 ? "Free" : formatMoney(amount, currency);
+}
+
 export function formatPriceFromMinor(currency: string | null, amountMinor: number | null): string | null {
   if (!currency || amountMinor == null) return null;
   return formatMoney(amountMinor / 100, currency);

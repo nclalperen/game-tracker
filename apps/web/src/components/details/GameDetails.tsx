@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { pricePerHour } from "@tracker/core";
 import GameCover from "@/components/GameCover";
 import { useVendorFlag } from "@/state/vendorFlags";
-import { formatMoney } from "@/utils/currency";
+import { formatMoney, formatPaid } from "@/utils/currency";
 import FinishPlanner from "./FinishPlanner";
 import RawgNotice from "./RawgNotice";
 import { AchievementsTab, MediaTab, NewsTab, OverviewTab, StoresTab } from "./tabs";
@@ -287,7 +287,7 @@ export default function GameDetails({
 
       <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-6">
         <h3 className="text-sm font-semibold text-zinc-800">Your data</h3>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <div className="mt-3 grid gap-3 grid-cols-[repeat(auto-fit,minmax(min(16rem,100%),1fr))]">
           <div className="rounded-2xl border border-emerald-50 bg-emerald-50/80 p-4 shadow-inner [[data-theme=dark]_&]:border-emerald-900 [[data-theme=dark]_&]:bg-emerald-950/40">
             <h4 className="text-xs font-semibold uppercase tracking-wide text-emerald-700 [[data-theme=dark]_&]:text-emerald-400">
               Library snapshot
@@ -315,7 +315,7 @@ export default function GameDetails({
               </div>
               <div className="flex items-center justify-between">
                 <dt>You paid</dt>
-                <dd className="font-medium text-zinc-900">{paid ? formatMoney(paid.amount, paid.currency) : "—"}</dd>
+                <dd className="font-medium text-zinc-900">{paid ? formatPaid(paid.amount, paid.currency) : "—"}</dd>
               </div>
               {steamPrice ? (
                 <div className="flex items-center justify-between">

@@ -50,9 +50,22 @@
   outline-offset: 2px;
 }
 
+/* An opened game takes its whole row and stays first in it. */
+.card-grid__row > :has(> .library-card--open) {
+  grid-column: 1 / -1;
+  order: -1;
+}
+
 .library-table__head {
   background: var(--color-surface);
   box-shadow: 0 1px 0 var(--color-border);
+}
+
+/* Edit stays in sight while the other columns scroll sideways under it. */
+.library-table__edit {
+  position: sticky;
+  right: 0;
+  background: var(--color-surface);
 }
 
 .details-section {
