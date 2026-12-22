@@ -7,9 +7,8 @@ import {
   WISHLIST_SOURCE_USER,
   type DealView,
   type SteamPriceRow,
-  type WishlistItem,
 } from "@/db";
-import { scoreDealsTogether, toDealView } from "@/deals/derive";
+import { groupWishlist, scoreDealsTogether, toDealView } from "@/deals/derive";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
 import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
 import type { Identity, LibraryItem } from "@tracker/core";
@@ -19,7 +18,7 @@ function formatSaleEnds(iso?: string | null): string {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return "—";
   const diff = parsed - Date.now();
-  if (diff <= 0) return "Ends soon";
+  if (diff <= 0) return "—";
   const days = diff / (24 * 60 * 60 * 1000);
   return `${days.toFixed(days >= 2 ? 0 : 1)}d`;
 }
@@ -78,20 +77,15 @@ export default function DealsPage(): JSX.Element {
         prices.forEach((price) => {
           priceByAppId.set(price.appid, price);
         });
-        const wishlistByAppId = new Map<number, WishlistItem>();
-        wishlists.forEach((item) => {
-          if (!wishlistByAppId.has(item.appid) || item.source !== "steam") {
-            wishlistByAppId.set(item.appid, item);
-          }
-        });
+        const wishlistByAppId = groupWishlist(wishlists);
         const viewMap = new Map<number, DealView>();
         appIds.forEach((appid) => {
           const identity = identityByAppId.get(appid) ?? null;
           const library = identity ? libraryByIdentityId.get(identity.id) ?? null : null;
           const price = priceByAppId.get(appid) ?? null;
-          const wishlist = wishlistByAppId.get(appid) ?? null;
+          const wishlist = wishlistByAppId.get(appid);
           if (!price && !wishlist) return;
-          const view = toDealView(identity, library, price ?? null, wishlist ?? undefined);
+          const view = toDealView(identity, library, price, wishlist);
           if (!view.priceFinal && !view.discountPercent && !view.wishlist) return;
           const existing = viewMap.get(appid);
           if (!existing || view.dealScore > existing.dealScore) {

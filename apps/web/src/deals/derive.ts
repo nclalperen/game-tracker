@@ -1,4 +1,4 @@
-import { db, type DealView, type SteamPriceRow, type WishlistItem } from "@/db";
+import { db, WISHLIST_SOURCE_STEAM, type DealView, type SteamPriceRow, type WishlistItem } from "@/db";
 import type { Identity, LibraryItem } from "@tracker/core";
 import { computeDealScore, typicalValuePerHour } from "@tracker/core";
 
@@ -29,16 +29,61 @@ function computeSaleEndsInDays(saleEndISO?: string | null): number | null {
   const saleEnd = Date.parse(saleEndISO);
   if (Number.isNaN(saleEnd)) return null;
   const diff = saleEnd - Date.now();
-  if (diff <= 0) return 0;
+  if (diff <= 0) return null;
   return Number((diff / ONE_DAY_MS).toFixed(2));
+}
+
+const timeOf = (iso?: string | null): number => {
+  const time = iso ? Date.parse(iso) : Number.NaN;
+  return Number.isNaN(time) ? 0 : time;
+};
+
+/** What Steam said about a price, saved for the game or on one of its wishlist entries. */
+type Offer = Pick<SteamPriceRow | WishlistItem, "currency" | "initial" | "final" | "discountPercent" | "lastFetchedISO"> & {
+  saleEndISO?: string | null;
+};
+
+/**
+ * The newest amounts that are still true. Once a sale is over, everything fetched before its end is
+ * out of date. The amounts and their currency come from one record, so a price never borrows another's.
+ */
+function currentOffer(offers: Offer[]): Offer | null {
+  const now = Date.now();
+  const ends = offers.map((offer) => timeOf(offer.saleEndISO));
+  const lastEnd = Math.max(0, ...ends.filter((end) => end <= now));
+  const valid = offers
+    .filter((offer) => timeOf(offer.lastFetchedISO) >= lastEnd)
+    .sort((a, b) => timeOf(b.lastFetchedISO) - timeOf(a.lastFetchedISO));
+  const best = valid.find((offer) => offer.final != null) ?? valid[0];
+  if (!best) return null;
+  // The import look-up saves a price without its discount. A record with the same price may know it.
+  const same = valid.filter((offer) => offer.final === best.final && offer.currency === best.currency);
+  const discountPercent = best.discountPercent ?? same.find((offer) => offer.discountPercent != null)?.discountPercent ?? null;
+  const running = [best, ...valid].find((offer) => timeOf(offer.saleEndISO) > now);
+  return { ...best, discountPercent, saleEndISO: discountPercent === 0 ? null : (running?.saleEndISO ?? null) };
+}
+
+/** The wishlist entries of each game. The person's own entry comes before the one from a Steam sync. */
+export function groupWishlist(items: WishlistItem[]): Map<number, WishlistItem[]> {
+  const byAppId = new Map<number, WishlistItem[]>();
+  for (const item of items) {
+    const entries = byAppId.get(item.appid) ?? [];
+    if (item.source === WISHLIST_SOURCE_STEAM) entries.push(item);
+    else entries.unshift(item);
+    byAppId.set(item.appid, entries);
+  }
+  return byAppId;
 }
 
 export function toDealView(
   identity: Identity | null | undefined,
   library: LibraryItem | null | undefined,
   price: SteamPriceRow | null | undefined,
-  wishlist?: WishlistItem | null,
+  /** One entry, or all entries of the game with the one to name it after first. */
+  wishlists?: WishlistItem | WishlistItem[] | null,
 ): DealView {
+  const wishlistEntries = [wishlists ?? []].flat();
+  const wishlist = wishlistEntries[0];
   const appid =
     wishlist?.appid ??
     identity?.appid ??
@@ -53,16 +98,15 @@ export function toDealView(
   const criticScore = selectCriticScore(identity);
   const ttbMainH = identity?.ttbMedianMainH ?? library?.ttbMedianMainH ?? null;
 
-  // The amounts and their currency come from the same record, so a price never borrows another's currency.
-  const offer = price?.final != null ? price : wishlist;
+  const offer = currentOffer(price ? [price, ...wishlistEntries] : wishlistEntries);
   const priceFinal = offer?.final ?? null;
   const priceInitial = offer?.initial ?? null;
   const currency = offer?.currency ?? null;
-  const discountPercentRaw = price?.discountPercent ?? wishlist?.discountPercent ?? null;
+  const discountPercentRaw = offer?.discountPercent ?? null;
   const discountPercent =
     discountPercentRaw != null ? Math.max(0, Math.min(100, discountPercentRaw)) : null;
 
-  const saleEndISO = wishlist?.saleEndISO ?? null;
+  const saleEndISO = offer?.saleEndISO ?? null;
   const valuePerHour = computeValuePerHour(priceFinal, ttbMainH);
 
   const view = {
@@ -112,8 +156,8 @@ export function scoreDealsTogether(views: DealView[]): DealView[] {
 }
 
 export async function getDealView(appid: number): Promise<DealView | null> {
-  const [wishlist, price, identity] = await Promise.all([
-    db.wishlists.where("appid").equals(appid).first(),
+  const [wishlists, price, identity] = await Promise.all([
+    db.wishlists.where("appid").equals(appid).toArray(),
     db.steamPrices.get(appid),
     db.identities.where("appid").equals(appid).first(),
   ]);
@@ -122,10 +166,10 @@ export async function getDealView(appid: number): Promise<DealView | null> {
     library =
       (await db.library.where("identityId").equals(identity.id).first()) ?? null;
   }
-  if (!wishlist && !price && !identity) {
+  if (!wishlists.length && !price && !identity) {
     return null;
   }
-  return toDealView(identity ?? null, library, price ?? null, wishlist ?? undefined);
+  return toDealView(identity ?? null, library, price ?? null, groupWishlist(wishlists).get(appid));
 }
 
 export async function listDealViews(): Promise<DealView[]> {
@@ -162,19 +206,13 @@ export async function listDealViews(): Promise<DealView[]> {
     priceByAppId.set(row.appid, row);
   });
 
-  const viewsByAppId = new Map<number, DealView>();
-  for (const wishlist of wishlists) {
-    const identity = identityByAppId.get(wishlist.appid) ?? null;
-    const library = identity ? libraryByIdentityId.get(identity.id) ?? null : null;
-    const price = priceByAppId.get(wishlist.appid) ?? null;
-    const view = toDealView(identity, library, price, wishlist);
-    const previous = viewsByAppId.get(view.appid);
-    if (!previous || view.dealScore > previous.dealScore) {
-      viewsByAppId.set(view.appid, view);
-    }
-  }
-
-  const views = scoreDealsTogether(Array.from(viewsByAppId.values()));
+  const views = scoreDealsTogether(
+    Array.from(groupWishlist(wishlists), ([appid, entries]) => {
+      const identity = identityByAppId.get(appid) ?? null;
+      const library = identity ? libraryByIdentityId.get(identity.id) ?? null : null;
+      return toDealView(identity, library, priceByAppId.get(appid) ?? null, entries);
+    }),
+  );
   views.sort((a, b) => b.dealScore - a.dealScore);
   return views;
 }

@@ -9,6 +9,15 @@ export type HLTBResult = {
   source: "hltb" | "hltb-cache";
 };
 
+/**
+ * The country Steam is asked for. Steam has no code for the Eurozone and answers "eu" with US prices,
+ * so a euro country stands in for it. France rather than Germany, where some games are not sold.
+ */
+export function steamCountry(region: string): string {
+  const code = region.trim().toLowerCase();
+  return code === "eu" ? "fr" : code;
+}
+
 export type SteamPriceResult = { price: number; currency: string } | null;
 
 /** Throws a `DesktopError` with code "source_refused" once the site has said no; then it is not asked again in this run. */
@@ -25,7 +34,7 @@ export async function fetchSteamPrice(appid: number, region: string): Promise<St
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch Steam price.");
   const res = await invoke<{ price?: number | null; currency?: string | null }>("get_steam_price_try", {
     appid,
-    region,
+    region: steamCountry(region),
   });
   if (res == null || res.price == null || !res.currency) {
     return null;
