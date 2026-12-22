@@ -109,6 +109,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
+  /** How many entries the last import added. The other rows were there before. */
+  const [addedRows, setAddedRows] = useState(0);
   const [autoStartEnrich, setAutoStartEnrich] = useState(true);
   const [steamId, setSteamId] = useState<string | null>(null);
   const [steamRegion, setSteamRegion] = useState("us");
@@ -409,7 +411,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       });
       await setSetting("steam.lastSyncAt", timestamp);
       setOwnGames(await readOwnGames());
-      setPreview({ identities, library: libraryItems, merge: { mode: "refresh", anyMember: true } });
+      setPreview({ identities, library: libraryItems, merge: { mode: "refresh", noMembers: true } });
       setLeftOut(new Set());
       setFileName("Steam owned games");
       setRawRows([]);
@@ -452,7 +454,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         ...bundle,
         merge: {
           mode: "fill",
-          anyMember: !fieldMap.memberId,
+          noMembers: !fieldMap.memberId,
           statusUnknown: rowsWithoutStatus(rawRows, fieldMap, bundle.library),
         },
       });
@@ -474,6 +476,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         await db.library.bulkPut(result.library);
         return result;
       });
+      setAddedRows(merged.newEntries);
       const identityById = new Map(merged.identities.map((identity) => [identity.id, identity]));
       setPendingEnrichRows(
         merged.library.map((item) => ({
@@ -585,6 +588,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "enrich" && (
           <EnrichStep
             pendingRows={pendingEnrichRows}
+            addedRows={addedRows}
             autoStart={autoStartEnrich}
             onStart={handleStartEnrichment}
             onClose={handleClose}
@@ -871,7 +875,7 @@ function ReviewStep({
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-600">
-        {new Set(library.map((item) => item.identityId)).size} identities and {library.length} library rows detected.
+        {countOf(library.length, "row")} with {countOf(merged.newGames + merged.knownGames, "game")} detected.
         {preview.skipped
           ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
           : ""}
@@ -880,10 +884,30 @@ function ReviewStep({
       <div className="space-y-2 text-sm">
         <p>
           <strong>{describeMerge(merged)}</strong>
-          {merged.repeated
-            ? ` ${merged.repeated} ${merged.repeated === 1 ? "row repeats a game" : "rows repeat games"} in this file and will be joined with it.`
-            : ""}
         </p>
+        {merged.repeated.length ? (
+          <div>
+            <p>
+              {merged.repeated.length === 1
+                ? "1 row repeats a game of this import and will be joined with it:"
+                : `${merged.repeated.length} rows repeat games of this import and will be joined with them:`}
+            </p>
+            <ul aria-label="Joined rows" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.repeated.map((title, index) => (
+                <li key={index}>{title}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {merged.otherTitles.length ? (
+          <ul aria-label="Same Steam number, other title" className="max-h-32 list-disc overflow-auto pl-5">
+            {merged.otherTitles.map(({ title, takenAs }) => (
+              <li key={`${title}\n${takenAs}`}>
+                {title} is taken as {takenAs}, same Steam number.
+              </li>
+            ))}
+          </ul>
+        ) : null}
         {!merged.knownGames ? null : preview.merge.mode === "refresh" ? (
           <p className="text-zinc-600">Games you have keep their title, price and status. Steam updates the hours played.</p>
         ) : (
@@ -977,6 +1001,7 @@ function ReviewStep({
 
 function EnrichStep({
   pendingRows,
+  addedRows,
   autoStart,
   onStart,
   onClose,
@@ -987,6 +1012,7 @@ function EnrichStep({
   halt,
 }: {
   pendingRows: EnrichRow[];
+  addedRows: number;
   autoStart: boolean;
   onStart: () => void;
   onClose: () => void;
@@ -1031,7 +1057,7 @@ function EnrichStep({
         </header>
         {!hasSession && pendingRows.length > 0 && (
           <p className="text-sm text-zinc-600">
-            {pendingRows.length} newly imported rows are ready for enrichment.
+            {describeImported(pendingRows.length, addedRows)}
           </p>
         )}
         {hasSession && (
@@ -1256,6 +1282,15 @@ function mergePreview(
     { identities: preview.identities, library },
     { ...merge, mode: merge.mode === "fill" && useFileValues ? "replace" : merge.mode },
   );
+}
+
+const countOf = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+function describeImported(rows: number, added: number): string {
+  const ready = `${rows === 1 ? "is" : "are"} ready for enrichment.`;
+  if (added === rows) return `${countOf(rows, "newly imported row")} ${ready}`;
+  const news = added ? `${countOf(added, "row")} ${added === 1 ? "was" : "were"} added.` : "Nothing new was added.";
+  return `${news} ${countOf(rows, "row")} ${ready}`;
 }
 
 function describeMerge({ newGames, knownGames, addedEntries }: MergedGames): string {

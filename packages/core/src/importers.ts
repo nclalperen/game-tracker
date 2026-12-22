@@ -85,8 +85,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
   const library: LibraryItem[] = [];
   const withoutLink: string[] = [];
   let skipped = 0;
-  const idByKey = new Map<string, string>();
-  const identityById = new Map<string, Identity>(); // keep reference to update existing
+  const identitiesByKey = new Map<string, Identity[]>();
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
 
@@ -103,31 +102,20 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     const platform =
       normalizePlatform(cell(r, map.platform)) ?? "PC";
 
-    // Identity key (title+platform)
+    // Title and platform make a game, but two Steam numbers mean two games.
     const key = `${title.toLowerCase()}__${platform}`;
-    let identityId = idByKey.get(key);
-
-    // Try to extract Steam appid from this row
     const appid = extractSteamAppIdFromRow(r);
-
-    if (!identityId) {
-      identityId = `id-${nanoid()}`;
-      const identity: Identity = {
-        id: identityId,
-        title,
-        platform,
-        ...(typeof appid === "number" ? { appid } : {}),
-      };
+    const namesakes = identitiesByKey.get(key) ?? [];
+    let identity =
+      appid == null
+        ? namesakes[0]
+        : namesakes.find((other) => other.appid === appid) ?? namesakes.find((other) => other.appid == null);
+    if (!identity) {
+      identity = { id: `id-${nanoid()}`, title, platform };
       identities.push(identity);
-      identityById.set(identityId, identity);
-      idByKey.set(key, identityId);
-    } else {
-      // If the identity already exists and we found an appid, fill it if missing
-      const existing = identityById.get(identityId);
-      if (existing && typeof appid === "number" && existing.appid == null) {
-        existing.appid = appid;
-      }
+      identitiesByKey.set(key, [...namesakes, identity]);
     }
+    if (appid != null) identity.appid = appid;
 
     // Status / member
     const status: Status =
@@ -154,7 +142,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     if (isList && !/https?:\/\//i.test(raw)) withoutLink.push(id);
     library.push({
       id,
-      identityId,
+      identityId: identity.id,
       accountId: accountIdText || undefined,
       memberId,
       status,

@@ -13,27 +13,37 @@ export type MergeOptions = {
    *   typed. The title, price and status stay and its services are added.
    */
   mode: "fill" | "replace" | "refresh";
-  /** The source doesn't say whose games these are, so an entry of any member can match. */
-  anyMember?: boolean;
+  /** The source doesn't say whose games these are, so entries of "you" match as well as those of "everyone". */
+  noMembers?: boolean;
   /** Ids of incoming rows whose status is a default and not something the source states. */
   statusUnknown?: ReadonlySet<string>;
 };
 
 export type MergedGames = Games & {
-  /** Games that were not in the library. */
+  /** Games without an entry in the library, also if they had one before. */
   newGames: number;
   /** Games that were. */
   knownGames: number;
   /** New entries for known games: another store or another member. */
   addedEntries: number;
-  /** Rows that repeat an earlier row of the same source. */
-  repeated: number;
+  /** New entries in all, those of new games included. */
+  newEntries: number;
+  /** Titles of the rows that are joined with another row of the same source. */
+  repeated: string[];
+  /** Games joined because of their Steam number, although their titles differ. */
+  otherTitles: Array<{ title: string; takenAs: string }>;
 };
 
 /** Titles are compared without capitals, trademark signs, colons and curly quotes. "Remastered" and the like count. */
 function titleKey(title: string): string {
   const plain = title.normalize("NFC").replace(/[\u2018\u2019]/g, "'");
   return (cleanSearchTitle(plain) || plain.trim()).toLowerCase();
+}
+
+/** Whether titles differ in more than capitals, accents, spaces and punctuation. */
+function differ(a: string, b: string): boolean {
+  const letters = (title: string) => titleKey(title).normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "") || title;
+  return letters(a) !== letters(b);
 }
 
 const platformKey = (platform?: string) => normalizePlatform(platform) ?? platform?.trim().toLowerCase() ?? "";
@@ -61,10 +71,11 @@ function compareRanks(a: Array<string | number>, b: Array<string | number>): num
  * ones with the incoming values merged in. Nothing that is passed in is changed.
  *
  * A game is recognised by its Steam number, else by title and platform. Its entry is the
- * same one if the member is the same and the two don't name different stores.
+ * same one if the member is the same and the two don't name different stores. A game that
+ * has no entry any more counts as new.
  */
 export function mergeGames(existing: Games, incoming: Games, options: MergeOptions): MergedGames {
-  const { mode, anyMember = false, statusUnknown = new Set<string>() } = options;
+  const { mode, noMembers = false, statusUnknown = new Set<string>() } = options;
   const identities = new Map<string, Identity>();
   const idsByAppid = new Map<number, Set<string>>();
   const idsByTitle = new Map<string, Set<string>>();
@@ -82,6 +93,11 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
     if (identity.appid) push(idsByAppid, identity.appid, identity.id);
     push(idsByTitle, titleKey(identity.title), identity.id);
     return identity;
+  };
+  const forgetIdentity = ({ id, appid, title }: Identity) => {
+    identities.delete(id);
+    if (appid) idsByAppid.get(appid)?.delete(id);
+    idsByTitle.get(titleKey(title))?.delete(id);
   };
   const addEntry = (source: LibraryItem) => {
     const entry = { ...source };
@@ -119,14 +135,13 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
         const entryStore = storeKey(entry.accountId);
         const entryMember = memberKey(entry.memberId);
         const sameStore = store === entryStore || (entry.services ?? []).some((service) => store && storeKey(service) === store);
-        if (!anyMember && member !== entryMember) continue;
+        if (member !== entryMember && !(noMembers && (entryMember === "you" || entryMember === "everyone"))) continue;
         if (!sameStore && store && entryStore) continue;
         const rank = [
           game.appid && identity.appid === game.appid ? 0 : 1,
           sameStore ? 0 : 1,
-          entryMember === member ? 0 : entryMember === "you" ? 1 : 2,
+          entryMember === member ? 0 : 1,
           // The rest only makes sure that the same rows always find the same entries.
-          entryMember,
           entryStore,
           entry.id,
         ];
@@ -143,7 +158,8 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
   const stated = new Set<string>();
   const targets = new Map<number, LibraryItem>();
   const touched = new Set<string>();
-  let repeated = 0;
+  const repeated: Array<{ index: number; title: string }> = [];
+  const otherTitles = new Map<string, { title: string; takenAs: string }>();
 
   /** Whether an incoming value goes into a field, given what the field shows now. */
   const takes = (id: string, field: string, value: unknown, current: unknown): boolean => {
@@ -212,23 +228,35 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
     }
   };
 
-  // Rows that name a store go first. One without a store then joins them, in whatever order they come.
+  // Rows that name a store go first, then those with a Steam number. The others then join them, in whatever order they come.
   const order = incoming.library
-    .map((row, index) => ({ row, index, last: storeKey(row.accountId) ? 0 : 1 }))
+    .map((row, index) => ({
+      row,
+      index,
+      last: (storeKey(row.accountId) ? 0 : 2) + (incomingIdentities.get(row.identityId)?.appid ? 0 : 1),
+    }))
     .sort((a, b) => a.last - b.last || a.index - b.index);
 
   for (const { row, index } of order) {
     const game = incomingIdentities.get(row.identityId);
     if (!game) continue;
-    const candidates = findIdentities(game);
+    const matches = findIdentities(game);
+    const candidates = matches.filter(({ id }) => entriesByIdentity.has(id));
     let entry = findEntry(row, game, candidates);
     let identity = entry ? identities.get(entry.identityId)! : candidates[0];
 
     if (!identity) {
-      const id = identities.has(game.id) ? `id-${nanoid()}` : game.id;
+      // The details of a deleted game may still be there. The new ones take their place.
+      const deleted = matches[0];
+      if (deleted) forgetIdentity(deleted);
+      const id = deleted?.id ?? (identities.has(game.id) ? `id-${nanoid()}` : game.id);
       identity = addIdentity({ ...game, id });
       newIdentities.add(id);
     } else {
+      if (game.appid && game.appid === identity.appid && differ(game.title, identity.title)) {
+        const pair = { title: game.title, takenAs: identity.title };
+        otherTitles.set(JSON.stringify(pair), pair);
+      }
       if (game.appid && !identity.appid) {
         identity.appid = game.appid;
         push(idsByAppid, game.appid, identity.id);
@@ -240,7 +268,7 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
     }
 
     if (entry) {
-      if (touched.has(entry.id)) repeated++;
+      if (touched.has(entry.id)) repeated.push({ index, title: game.title });
       mergeEntry(entry, identity, row);
     } else {
       entry = addEntry({ ...row, identityId: identity.id });
@@ -259,6 +287,8 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
     newGames: newIdentities.size,
     knownGames: used.size - newIdentities.size,
     addedEntries: library.filter((entry) => newEntries.has(entry.id) && !newIdentities.has(entry.identityId)).length,
-    repeated,
+    newEntries: newEntries.size,
+    repeated: repeated.sort((a, b) => a.index - b.index).map(({ title }) => title),
+    otherTitles: [...otherTitles.values()],
   };
 }

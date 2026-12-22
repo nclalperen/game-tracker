@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { dumpStores } from "./data-helpers";
 
@@ -28,7 +29,7 @@ async function review(page: Page, content: string) {
 
 async function finish(page: Page) {
   await page.getByRole("button", { name: "Import rows" }).click();
-  await expect(page.getByText("newly imported rows are ready")).toBeVisible();
+  await expect(page.getByText("ready for enrichment")).toBeVisible();
 }
 
 const fileValues = (page: Page) => page.getByLabel("Use the file's values for games I already have");
@@ -95,6 +96,7 @@ async function importFromSteam(page: Page, summary: string) {
 
 test("importing the same file twice changes nothing, and edits in between stay", async ({ page }) => {
   await review(page, FILE);
+  await expect(page.getByText("4 rows with 3 games detected.")).toBeVisible();
   await expect(page.getByText("3 games are new.")).toBeVisible();
   await expect(fileValues(page)).toHaveCount(0);
   await finish(page);
@@ -106,7 +108,110 @@ test("importing the same file twice changes nothing, and edits in between stay",
   await review(page, FILE);
   await expect(page.getByText("0 games are new, and you already have 3.")).toBeVisible();
   await finish(page);
+  await expect(page.getByText("Nothing new was added. 4 rows are ready for enrichment.")).toBeVisible();
   expect(await tables(page)).toEqual(before);
+});
+
+test("the example list twice gives 734 games and 734 entries, unchanged", async ({ page }) => {
+  const list = await readFile(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8");
+  await review(page, list);
+  await finish(page);
+  const before = await tables(page);
+  expect([before.identities.length, before.library.length]).toEqual([734, 734]);
+  await review(page, list);
+  await expect(page.getByText("0 games are new, and you already have 734.")).toBeVisible();
+  await finish(page);
+  expect(await tables(page)).toEqual(before);
+});
+
+const steamLink = (appid: number) => `https://store.steampowered.com/app/${appid}`;
+const HEADER = "Title,Status,Price,Currency,Link";
+const PREYS = [`Prey,Beaten,5,EUR,${steamLink(3970)}`, `Prey,Playing,20,EUR,${steamLink(480490)}`];
+const TWO_PREYS = [["Prey", "Beaten", 5, "EUR", null], ["Prey", "Playing", 20, "EUR", null]];
+
+test("two games of one title stay two in one file, also with the file's values", async ({ page }) => {
+  const file = [HEADER, ...PREYS].join("\n");
+  await review(page, file);
+  await expect(page.getByText("2 rows with 2 games detected.")).toBeVisible();
+  await expect(page.getByText("2 games are new.")).toBeVisible();
+  await finish(page);
+  expect(await readGames(page)).toEqual(TWO_PREYS);
+  const before = await tables(page);
+
+  await review(page, file);
+  await fileValues(page).check();
+  await finish(page);
+  expect(await tables(page)).toEqual(before);
+});
+
+test("two games of one title stay two in two files, also with the file's values", async ({ page }) => {
+  await review(page, `${HEADER}\n${PREYS[0]}`);
+  await finish(page);
+  await review(page, `${HEADER}\n${PREYS[1]}`);
+  await expect(page.getByText("1 game is new.")).toBeVisible();
+  await finish(page);
+  expect(await readGames(page)).toEqual(TWO_PREYS);
+  await review(page, `${HEADER}\n${PREYS[1]}`);
+  await fileValues(page).check();
+  await finish(page);
+  expect(await readGames(page)).toEqual(TWO_PREYS);
+});
+
+test("the review names titles that share a Steam number, and the joined rows", async ({ page }) => {
+  const [reach, halo3] = ["Halo: Reach", "Halo 3"].map((title) => `${title},Owned,5,EUR,${steamLink(976730)}`);
+  const pair = page.getByText("Halo 3 is taken as Halo: Reach, same Steam number.");
+  await review(page, [HEADER, reach, halo3, "Hades,Owned,,,", "HADES™,Owned,,,"].join("\n"));
+  await expect(page.getByText("4 rows with 2 games detected.")).toBeVisible();
+  await expect(pair).toBeVisible();
+  await expect(page.getByRole("list", { name: "Joined rows" }).getByRole("listitem")).toHaveText(["Halo 3", "HADES™"]);
+  await finish(page);
+
+  await review(page, `${HEADER}\n${halo3}`);
+  await expect(page.getByText("0 games are new, and you already have 1.")).toBeVisible();
+  await expect(pair).toBeVisible();
+  await expect(page.getByRole("list", { name: "Joined rows" })).toHaveCount(0);
+});
+
+test("Steam and a file without members leave another member's entry alone", async ({ page }) => {
+  await mockSteam(page, [{ appid: 1145360, name: "Hades", minutes: 600 }]);
+  await review(page, "Title,Member,Status,Price,Currency\nHades,Bob,Beaten,1,EUR\nTunic,Bob,Beaten,2,EUR\n");
+  await page.getByLabel("Start desktop enrichment after import").uncheck();
+  await finish(page);
+  const bobs = (await tables(page)).library;
+
+  await importFromSteam(page, "0 games are new, and you already have 1. 1 more entry is added");
+  await review(page, "Title,Status,Price,Currency\nTunic,Playing,9,EUR\n");
+  await fileValues(page).check();
+  await expect(page.getByText("0 games are new, and you already have 1. 1 more entry is added")).toBeVisible();
+  await page.getByLabel("Start desktop enrichment after import").uncheck();
+  await finish(page);
+
+  const { library } = await tables(page);
+  expect(library).toHaveLength(4);
+  expect(library.filter((row) => row.memberId === "Bob")).toEqual(bobs);
+  expect(await readGames(page)).toEqual([
+    ["Hades", "Beaten", 1, "EUR", null],
+    ["Hades", "Owned", null, null, 600],
+    ["Tunic", "Beaten", 2, "EUR", null],
+    ["Tunic", "Playing", 9, "EUR", null],
+  ]);
+});
+
+test("a deleted game counts as new when it is imported again", async ({ page }) => {
+  await review(page, FILE);
+  await finish(page);
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const game = await db.identities.where("title").equals("Celeste").first();
+    await db.library.where("identityId").equals(game.id).delete();
+  });
+  await review(page, FILE);
+  await expect(page.getByText("4 rows with 3 games detected.")).toBeVisible();
+  await expect(page.getByText("1 game is new, and you already have 2.", { exact: true })).toBeVisible();
+  await finish(page);
+  await expect(page.getByText("1 row was added. 4 rows are ready for enrichment.")).toBeVisible();
+  const { identities, library } = await tables(page);
+  expect([identities.length, library.length]).toEqual([3, 4]);
 });
 
 test("the file's values are taken only when asked for", async ({ page }) => {

@@ -4,11 +4,11 @@ import type { Identity, LibraryItem } from "../src/types";
 
 type Entry = Partial<LibraryItem> & { game: Partial<Identity> & { title: string } };
 
-/** Builds games the way the importers do: rows of one title and platform share an identity. */
+/** Builds games the way the importers do: rows of one title, platform and Steam number share an identity. */
 function games(prefix: string, ...entries: Entry[]): Games {
   const identities = new Map<string, Identity>();
   const library = entries.map(({ game, ...item }, index) => {
-    const key = `${game.title.toLowerCase()} ${game.platform ?? "PC"}`;
+    const key = `${game.title.toLowerCase()} ${game.platform ?? "PC"} ${game.appid ?? ""}`;
     if (!identities.has(key)) identities.set(key, { id: `${prefix}-game${index}`, platform: "PC", ...game });
     return { id: `${prefix}${index}`, identityId: identities.get(key)!.id, memberId: "everyone", status: "Backlog", ...item } as LibraryItem;
   });
@@ -50,13 +50,48 @@ describe("which games are the same", () => {
   });
 });
 
+describe("games that are easily taken for one another", () => {
+  const prey = { game: { title: "Prey", appid: 3970 }, status: "Beaten", price: 5 } as const;
+  const newPrey = { game: { title: "Prey", appid: 480490 }, status: "Playing", price: 20 } as const;
+
+  it.each(["fill", "replace"] as const)("keeps two Steam numbers of one title apart (%s)", (mode) => {
+    const together = run(none, games("new", prey, newPrey), { mode });
+    const first = run(none, games("a", prey), { mode });
+    const inTurn = save(first, run(first, games("b", newPrey), { mode }));
+    expect(together).toMatchObject({ newGames: 2, repeated: [], otherTitles: [] });
+    for (const saved of [together, inTurn]) {
+      expect(saved.library.map(({ status, price }) => [status, price])).toEqual([["Beaten", 5], ["Playing", 20]]);
+      const again = run(saved, games("again", newPrey, prey), { mode });
+      expect(again.newEntries).toBe(0);
+      const after = save(saved, again);
+      expect([after.identities, after.library]).toEqual([saved.identities, saved.library]);
+    }
+  });
+
+  it("names games that one Steam number joins under different titles", () => {
+    const [reach, halo3] = ["Halo: Reach", "Halo 3"].map((title) => ({ game: { title, appid: 976730 } }));
+    const pair = { title: "Halo 3", takenAs: "Halo: Reach" };
+    expect(run(none, games("new", reach, halo3))).toMatchObject({ newGames: 1, repeated: ["Halo 3"], otherTitles: [pair] });
+    expect(run(games("own", reach), games("new", halo3))).toMatchObject({ knownGames: 1, repeated: [], otherTitles: [pair] });
+    const spelling = run(games("own", { game: { title: "NieR:Automata™", appid: 7 } }), games("new", { game: { title: "Nier-Automata", appid: 7 } }));
+    expect(spelling.otherTitles).toEqual([]);
+  });
+
+  it("counts a deleted game as new and takes the new details", () => {
+    const deleted = { ...games("own", { game: { title: "Halo: Reach", appid: 976730, ttbMedianMainH: 9 } }), library: [] };
+    const merged = run(deleted, games("new", { game: { title: "Halo 3", appid: 976730 } }));
+    expect(merged).toMatchObject({ newGames: 1, knownGames: 0, addedEntries: 0, otherTitles: [] });
+    expect(merged.identities).toEqual([{ id: "own-game0", platform: "PC", title: "Halo 3", appid: 976730 }]);
+  });
+});
+
 describe("which entries are the same", () => {
   const hades = { title: "Hades" };
 
   it("keeps two stores of one file apart, and joins a row without a store", () => {
     const file = games("new", { game: hades, price: 5 }, { game: hades, accountId: "Steam" }, { game: hades, accountId: "Epic" });
     const first = run(none, file);
-    expect(first).toMatchObject({ newGames: 1, knownGames: 0, addedEntries: 0, repeated: 1 });
+    expect(first).toMatchObject({ newGames: 1, knownGames: 0, addedEntries: 0, newEntries: 2, repeated: ["Hades"] });
     expect(first.library.map(({ accountId }) => accountId).sort()).toEqual(["Epic", "Steam"]);
     // The row without a store ends up with the same entry again.
     const again = run(first, games("again", { game: hades, price: 5 }, { game: hades, accountId: "Steam" }, { game: hades, accountId: "Epic" }));
@@ -73,7 +108,16 @@ describe("which entries are the same", () => {
     const own = games("own", { game: hades, memberId: "you" });
     const file = games("new", { game: hades });
     expect(run(own, file)).toMatchObject({ knownGames: 1, addedEntries: 1 });
-    expect(run(own, file, { anyMember: true })).toMatchObject({ knownGames: 1, addedEntries: 0 });
+    expect(run(own, file, { noMembers: true })).toMatchObject({ knownGames: 1, addedEntries: 0 });
+  });
+
+  it.each(["fill", "replace", "refresh"] as const)("leaves another member's entry alone (%s)", (mode) => {
+    const own = games("own", { game: hades, memberId: "Bob" });
+    const merged = run(own, games("new", { game: hades, playtimeForeverMin: 600 }), { mode, noMembers: true });
+    expect(merged).toMatchObject({ newGames: 0, knownGames: 1, addedEntries: 1, newEntries: 1 });
+    const saved = save(own, merged);
+    expect(saved.library).toEqual([own.library[0], expect.objectContaining({ memberId: "everyone", playtimeForeverMin: 600 })]);
+    expect(run(saved, games("again", { game: hades, playtimeForeverMin: 600 }), { mode, noMembers: true }).newEntries).toBe(0);
   });
 });
 
@@ -120,7 +164,7 @@ describe("what a known game keeps", () => {
     });
     const mine = own();
     Object.assign(mine.library[0], { memberId: "you", accountId: "Steam", services: ["Family"], playtimeForeverMin: 5, playtimeTwoWeeksMin: 5 });
-    const merged = run(mine, steam, { mode: "refresh", anyMember: true });
+    const merged = run(mine, steam, { mode: "refresh", noMembers: true });
     expect(merged.identities).toEqual(mine.identities);
     expect(merged.library).toEqual([
       { ...mine.library[0], accountId: "steam", services: ["Family", "Steam"], playtimeForeverMin: 90, playtimeTwoWeeksMin: null },
