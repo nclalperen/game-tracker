@@ -1,5 +1,5 @@
-﻿let isTauri = false;
-try { isTauri = typeof (window as any).__TAURI__ !== "undefined"; } catch {}
+﻿import { isTauri } from "@/desktop/bridge";
+
 export { isTauri };
 
 export type HLTBMeta = { mainMedianHours: number | null; source: string };
