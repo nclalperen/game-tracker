@@ -342,13 +342,11 @@ test("a library that changes while the review is open is caught before anything 
     ["Fez", "PC", "Owned", "everyone", "€3", "-"],
   ]);
 
-  // Details that the table has no column for count too, such as those a look-up adds.
+  // Details that the table has no column for don't stop it, such as those a look-up adds. They are kept.
   await page.evaluate(async () => {
     const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
     await db.identities.update("a", { mcScore: 85 });
   });
-  await importRows(page).click();
-  await expect(libraryChanged(page)).toBeVisible();
 
   // A change to another game makes no difference to this import.
   await putGames(page, [{ id: "b", title: "Inside", price: 5, currencyCode: "EUR" }]);
@@ -430,8 +428,8 @@ test("the import can be done by keyboard, and the focus stays in the window", as
   };
   await page.goto("/");
   await openImport(page);
-  await tabTo(page.locator(FILE_INPUT));
   const chooser = page.waitForEvent("filechooser");
+  await tabTo(page.locator(FILE_INPUT));
   await page.keyboard.press("Enter");
   await (await chooser).setFiles({ name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(`Mine\nHades: ${link(1)}\nCeleste: ${link(2)}`) });
   await expect(asList(page)).toBeChecked();
@@ -515,4 +513,252 @@ test("a nested value in a JSON file is shown as it stands there", async ({ page 
   await giveFile(page, JSON.stringify([{ title: "Hades" }, { title: "", notes: { score: 9 }, tags: ["a", "b"] }]), "games.json");
   await next(page);
   await expect(listed(page, "Rows without a title")).toHaveText(['notes: {"score":9}, tags: a,b']);
+});
+
+/** What a look-up finds for a game that is there, written while the review is open. */
+for (const useFile of [false, true]) {
+  test(`what a look-up finds meanwhile doesn't stop the import and is kept, ${useFile ? "with" : "without"} the file's values`, async ({ page }) => {
+    await page.goto("/");
+    await putGames(page, [{ id: "a", title: "Tunic", price: 5, currencyCode: "EUR" }, { id: "b", title: "Inside" }]);
+    await chooseFile(page, "Title,Status,Price,Currency,Hours played\nTunic,Beaten,20,TRY,3\nInside,Playing,,,\nFez,Owned,3,EUR,");
+    await next(page);
+    if (useFile) await fileValues(page).check();
+    const shown = await readTable(page);
+    expect(shown[0]).toEqual(["Tunic", "PC", useFile ? "Beaten" : "Owned", "everyone", useFile ? "₺20" : "€5", "3"]);
+
+    await page.evaluate(async () => {
+      const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+      for (const id of ["a", "b"]) {
+        await db.library.update(`entry-${id}`, { ttbMedianMainH: 12, ocScore: 81 });
+        await db.identities.update(id, { ttbMedianMainH: 12, ttbSource: "hltb-local", mcScore: 85, criticScoreSource: "metacritic" });
+      }
+    });
+    await finish(page);
+    expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+    const { identities, library } = await dumpStores(page);
+    for (const id of ["a", "b"]) {
+      expect(library.find((row) => row.id === `entry-${id}`)).toMatchObject({ ttbMedianMainH: 12, ocScore: 81 });
+      expect(identities.find((row) => row.id === id)).toMatchObject({ ttbMedianMainH: 12, ttbSource: "hltb-local", mcScore: 85 });
+    }
+  });
+}
+
+test("Update Steam prices waits while the review is on screen, and goes on when it is left", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = { asked: 0, answers: 0 };
+    Object.assign(window, {
+      __prices: state,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command.startsWith("plugin:")) return null;
+          if (command !== "steam_get_price") throw `${command} is not mocked`;
+          const turn = ++state.asked;
+          while (state.answers < turn) await new Promise((done) => setTimeout(done, 20));
+          return { currency: "TRY", initial: 5999, final_: 5999, discount_percent: 0 };
+        },
+      },
+    });
+  });
+  const prices = () =>
+    page.evaluate(() => (window as unknown as { __prices: { asked: number; answers: number } }).__prices);
+  const answer = (upTo: number) =>
+    page.evaluate((upTo) => void ((window as unknown as { __prices: { answers: number } }).__prices.answers = upTo), upTo);
+  const priced = async () => (await dumpStores(page)).library.filter((row) => row.price === 59.99).length;
+
+  await page.goto("/settings#sources");
+  const titles = ["Tunic", "Inside", "Fez"];
+  await putGames(page, titles.map((title) => ({ id: title, title })));
+  await page.evaluate(async (titles) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    for (const [index, title] of titles.entries()) await db.identities.update(title, { appid: index + 1 });
+  }, titles);
+  await page.getByRole("button", { name: "Update Steam prices" }).click();
+  await expect.poll(async () => (await prices()).asked).toBe(1);
+  await page.getByRole("link", { name: "Library", exact: true }).first().click();
+  await openImport(page);
+  await giveFile(page, `Title,Status\n${titles.map((title) => `${title},Beaten`).join("\n")}\nHades,Owned`);
+  await next(page);
+  expect((await readTable(page)).map((row) => row[4])).toEqual(["-", "-", "-", "-"]);
+
+  // The first price is there but waits. It is saved once the window is closed, and the next one is asked for.
+  await answer(1);
+  await page.waitForTimeout(500);
+  expect(await priced()).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await prices()).asked).toBe(2);
+  expect(await priced()).toBe(1);
+
+  await openImport(page);
+  const shown = await readTable(page);
+  expect(shown.map((row) => row[4]).sort()).toEqual(["-", "-", "-", "₺59.99"]);
+  await answer(3);
+  await page.waitForTimeout(500);
+  expect(await priced()).toBe(1);
+  await page.getByLabel("Start desktop enrichment after import").uncheck();
+  await finish(page);
+  await expect.poll(priced).toBe(3);
+  const withoutPrice = (rows: string[][]) => sorted(rows.map((row) => row.filter((_, column) => column !== 4)));
+  expect(withoutPrice(await readSaved(page))).toEqual(withoutPrice(shown));
+});
+
+test("every change that the review shows stops the import once, and the second press writes the new table", async ({ page }) => {
+  test.slow();
+  type Change = { game?: object; entry?: object; remove?: boolean; copy?: boolean };
+  const changes: Record<string, Change> = {
+    title: { game: { title: "TUNIC" } },
+    platform: { game: { platform: "Windows PC" } },
+    status: { entry: { status: "Playing" } },
+    member: { entry: { memberId: "you" } },
+    price: { entry: { price: 6 } },
+    currency: { entry: { currencyCode: "TRY" } },
+    "hours played": { entry: { playtimeForeverMin: 120 } },
+    "the game deleted": { remove: true },
+    "a second copy": { copy: true },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    await test.step(name, async () => {
+      await page.goto("/");
+      await page.evaluate(async () => {
+        const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+        await db.library.clear();
+        await db.identities.clear();
+      });
+      await putGames(page, [{ id: "a", title: "Tunic", price: 5, currencyCode: "EUR", playtimeForeverMin: 60 }]);
+      await chooseFile(page, "Title,Status,Price,Currency,Hours played\nTunic,Beaten,20,EUR,3\nFez,Owned,3,EUR,");
+      await next(page);
+      const first = await readTable(page);
+      await page.evaluate(async ({ game, entry, remove, copy }) => {
+        const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+        if (game) await db.identities.update("a", game);
+        if (entry) await db.library.update("entry-a", entry);
+        if (remove) await Promise.all([db.identities.delete("a"), db.library.delete("entry-a")]);
+        if (copy) {
+          await db.identities.put({ ...(await db.identities.get("a")), id: "b" });
+          await db.library.put({ ...(await db.library.get("entry-a")), id: "entry-b", identityId: "b" });
+        }
+      }, change);
+
+      const before = await dumpStores(page);
+      await importRows(page).click();
+      await expect(libraryChanged(page)).toBeVisible();
+      expect(await dumpStores(page)).toEqual(before);
+      const shown = await readTable(page);
+      expect(shown).not.toEqual(first);
+      await importRows(page).click();
+      await expect(page.getByText("ready for enrichment")).toBeVisible();
+      // The copies are named above the table and stay as they are.
+      const copies = change.copy ? [first[0], first[0]].map((row) => row.with(5, "1")) : [];
+      expect(sorted(await readSaved(page))).toEqual(sorted([...shown, ...copies]));
+    });
+  }
+});
+
+for (const { width, hasTouch } of [{ width: 1280, hasTouch: false }, { width: 375, hasTouch: true }]) {
+  test.describe(`at ${width} px`, () => {
+    test.use({ viewport: { width, height: 720 }, hasTouch });
+
+    test("a picked row shows its whole title above the table", async ({ page }) => {
+      const long = "The Long Journey of the Lighthouse Keeper: Anniversary Edition";
+      expect(long).toHaveLength(62);
+      const [one, two] = ["Kingdom Come: Deliverance", "Kingdom Come: Deliverance II"];
+      const titles = [one, two, long, ...Array.from({ length: 60 }, (_, index) => `Game ${index}`), "The last one"];
+      await chooseFile(page, `Title,Status,Price\n${titles.map((title) => `${title},Owned,€5`).join("\n")}`);
+      await next(page);
+      const region = page.getByRole("region", { name: "After the import" });
+      const line = region.locator("xpath=preceding-sibling::p");
+      const row = (index: number) => region.locator(`tr[data-index="${index}"]`);
+      await expect(line).toHaveText("Pick a row to read its whole title.");
+      await region.scrollIntoViewIfNeeded();
+      const step = page.getByRole("group", { name: "Review & import" });
+      const tableTop = async () => (await region.boundingBox())!.y + (await step.evaluate((element) => element.scrollTop));
+      const top = await tableTop();
+      const expectPicked = async (index: number) => {
+        await expect(line).toHaveText(titles[index]);
+        await expect(line).toBeInViewport({ ratio: 1 });
+        expect(await line.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+        await expect(region.locator("tr[aria-current]")).toHaveCount(1);
+        await expect(row(index)).toHaveAttribute("aria-current", "true");
+        // All of the row is in view, and not under the heading.
+        await expect
+          .poll(() =>
+            row(index).evaluate((element) => {
+              const box = element.getBoundingClientRect();
+              const region = element.closest("[role=region]")!;
+              const from = region.querySelector("thead")!.getBoundingClientRect().bottom;
+              return box.top >= from - 1 && box.bottom <= region.getBoundingClientRect().top + region.clientHeight + 2;
+            }),
+          )
+          .toBe(true);
+        expect(await tableTop()).toBeCloseTo(top, 0);
+      };
+
+      for (const index of [0, 1, 2]) {
+        await (hasTouch ? row(index).tap({ position: { x: 20, y: 15 } }) : row(index).click({ position: { x: 20, y: 15 } }));
+        await expectPicked(index);
+      }
+      await page.keyboard.press("ArrowUp");
+      await expectPicked(1);
+      await page.keyboard.press("End");
+      await expectPicked(titles.length - 1);
+      // Up through more rows than fit, then on from the rows in view after scrolling.
+      for (let index = titles.length - 2; index > titles.length - 14; index--) {
+        await page.keyboard.press("ArrowUp");
+        await expectPicked(index);
+      }
+      await region.evaluate((element) => (element.scrollTop = 20 * 37 + 10));
+      await page.keyboard.press("ArrowUp");
+      await expect(line).toHaveText(/^Game 2\d$/);
+      await page.keyboard.press("Home");
+      await expectPicked(0);
+      await page.keyboard.press("ArrowDown");
+      await expectPicked(1);
+      // An arrow right after End goes on from the last row, although the browser is still scrolling.
+      await page.keyboard.press("End");
+      await page.keyboard.press("ArrowUp");
+      await expectPicked(titles.length - 2);
+    });
+  });
+}
+
+/** A real double click: the second press lands on whatever stands there by then. */
+async function doubleClick(page: Page, target: Locator) {
+  await target.scrollIntoViewIfNeeded();
+  const box = (await target.boundingBox())!;
+  await page.mouse.dblclick(box.x + box.width / 2, box.y + box.height / 2, { delay: 40 });
+}
+
+test("a double click does no more than a click", async ({ page }) => {
+  await chooseFile(page, "Title,Status\nHades,Owned\nCeleste,Owned\nFez,Owned");
+  await expect(picker(page, "Title *")).toHaveValue("Title");
+  await doubleClick(page, page.getByRole("button", { name: "Continue" }));
+  await expect(importRows(page)).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(importRows(page)).toBeVisible();
+  await expect(page.getByLabel("Start desktop enrichment after import")).toBeChecked();
+  expect((await dumpStores(page)).library).toHaveLength(0);
+
+  await doubleClick(page, importRows(page));
+  await expect(page.getByText("3 newly imported rows are ready for enrichment.")).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.getByText("3 newly imported rows are ready for enrichment.")).toBeVisible();
+  expect((await dumpStores(page)).library).toHaveLength(3);
+});
+
+test("the focus is visible after a new step by keyboard, and not after one by mouse", async ({ page }) => {
+  const step = (name: string) => page.getByRole("dialog").getByRole("group", { name, exact: true });
+  const ring = (target: Locator) => target.evaluate((element) => getComputedStyle(element).outlineStyle !== "none");
+  await chooseFile(page, "Title,Status\nHades,Owned");
+  await next(page);
+  await expect(step("Review & import")).toBeFocused();
+  expect(await ring(step("Review & import"))).toBe(false);
+  await back(page);
+  await page.getByRole("button", { name: "Continue" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(step("Review & import")).toBeFocused();
+  expect(await ring(step("Review & import"))).toBe(true);
+  await importRows(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(step("Enrich metadata")).toBeFocused();
+  expect(await ring(step("Enrich metadata"))).toBe(true);
 });

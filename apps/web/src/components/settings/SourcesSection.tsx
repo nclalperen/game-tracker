@@ -10,6 +10,7 @@ import {
   isOpenCriticRefusal,
   useEnrichmentRunner,
 } from "@/state/enrichmentRunner";
+import { importReviewLeft, isImportReviewOpen } from "@/state/importReview";
 import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
@@ -69,6 +70,8 @@ async function updatePrices(onProgress: Progress): Promise<number> {
       const price = await getPrice(appid, region, { fresh: true });
       if (!price) continue;
       const { currency, initial, final, discountPercent, lastFetchedISO } = price;
+      // The import review shows prices, and an import stops if one has changed since. So they wait for it.
+      while (isImportReviewOpen()) await importReviewLeft();
       const saved = await saveForRegion(region, async () => {
         const amounts = { currency, initial, final, discountPercent, lastFetchedISO };
         await db.wishlists.where("appid").equals(appid).modify(amounts);

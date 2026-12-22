@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import Modal from "./Modal";
 import {
   db,
@@ -19,6 +19,7 @@ import {
   type EnrichRow,
   type RunnerSnapshot,
 } from "@/state/enrichmentRunner";
+import { openImportReview } from "@/state/importReview";
 import { getSteamRegion, saveForRegion, setSteamRegion as saveSteamRegion } from "@/state/steamRegion";
 import { isTauri } from "@/desktop/bridge";
 import {
@@ -137,6 +138,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   /** The file that is being read. Only the last one that was asked for is shown. */
   const pendingRead = useRef<object | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  /** The step in which the last click began, for the second click of a double click. */
+  const clickedStep = useRef<Step | null>(null);
 
   const { snapshot, start, pause, resume, halt } = useEnrichmentRunner();
 
@@ -181,6 +184,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   useLayoutEffect(() => {
     if (!open || step !== "review") return;
     let cancelled = false;
+    const leaveReview = openImportReview();
     setOwnGames(null);
     readOwnGames().then(
       (games) => {
@@ -192,6 +196,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     );
     return () => {
       cancelled = true;
+      leaveReview();
     };
   }, [open, step, preview]);
 
@@ -567,32 +572,37 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
   };
 
-  /** Writes `merged`, the very result that the review shows, unless the library no longer gives that result. */
+  /**
+   * Works the import out again from the library as it is now, and writes that, unless it differs from
+   * `merged` in something the review shows. What a look-up has found in the meantime is kept that way.
+   */
   const handleImport = async () => {
-    if (!preview || !merged || importing || pendingRead.current) return;
+    if (!preview || !ownGames || !merged || importing || pendingRead.current) return;
     setImporting(true);
     setError(null);
     try {
-      const changed = await db.transaction("rw", db.identities, db.library, async () => {
+      const { own, result, stopped } = await db.transaction("rw", db.identities, db.library, async () => {
         const own = await readOwnGames();
         const result = mergePreview(preview, own, leftOut, useFileValues);
-        if (describeResult(result, own) !== describeResult(merged, own)) return own;
-        await db.identities.bulkPut(merged.identities);
-        await db.library.bulkPut(merged.library);
-        return null;
+        const stopped = describeShown(result, own) !== describeShown(merged, ownGames);
+        if (!stopped) {
+          await db.identities.bulkPut(result.identities);
+          await db.library.bulkPut(result.library);
+        }
+        return { own, result, stopped };
       });
-      if (changed) {
-        setOwnGames(changed);
+      if (stopped) {
+        setOwnGames(own);
         setImporting(false);
         setError(
           'Your library changed in the meantime, so nothing was imported. The review now shows the new state. Press "Import rows" again to import it.',
         );
         return;
       }
-      setOutcome({ added: merged.newEntries, notImported: merged.notImported.length });
-      const identityById = new Map(merged.identities.map((identity) => [identity.id, identity]));
+      setOutcome({ added: result.newEntries, notImported: result.notImported.length });
+      const identityById = new Map(result.identities.map((identity) => [identity.id, identity]));
       setPendingEnrichRows(
-        merged.library.map((item) => ({
+        result.library.map((item) => ({
           id: item.id,
           identityId: item.identityId,
           title: identityById.get(item.identityId)?.title ?? "Untitled",
@@ -636,6 +646,19 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     [preview, ownGames, merged, leftOut, useFileValues],
   );
 
+  /**
+   * The first click of a double click can bring a new step, and the second one then hits whatever
+   * stands there now. So buttons ignore the second one, and after a new step everything does.
+   */
+  const ignoreSecondClick = (event: MouseEvent<HTMLElement>) => {
+    if (event.detail <= 1) {
+      clickedStep.current = step;
+    } else if (clickedStep.current !== step || (event.target as Element).closest("button")) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  };
+
   const stepIndex = STEPS.indexOf(step);
 
   return (
@@ -663,7 +686,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         role="group"
         aria-label={STEP_LABELS[step]}
         tabIndex={-1}
-        className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2 focus:outline-none"
+        className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2"
+        onClickCapture={ignoreSecondClick}
       >
         {step === "source" && (
           <SourceStep
@@ -1501,17 +1525,27 @@ function mergePreview(
 }
 
 /**
- * A result as text, to compare two. A game that is not in the library yet can get another
- * id each time, so such ids are left out. `own` is the library as it is now.
+ * What the review shows of a result, as text, to compare two. `own` is the library that the result was
+ * worked out from. A game that is new there can get another id each time, so such ids are left out.
+ * Fields that the review doesn't show, such as hours to beat and scores, are left out too.
  */
-function describeResult(result: MergedGames, own: Games): string {
-  const known = new Set(own.identities.map(({ id }) => id));
-  const names = new Map(result.identities.map(({ id }, index) => [id, known.has(id) ? id : `new ${index}`]));
-  return JSON.stringify({
-    ...result,
-    identities: result.identities.map((identity) => ({ ...identity, id: names.get(identity.id) })),
-    library: result.library.map((item) => ({ ...item, identityId: names.get(item.identityId) })),
-  });
+function describeShown(result: MergedGames, own: Games): string {
+  const known = new Set(own.library.map(({ identityId }) => identityId));
+  const places = new Map(result.identities.map(({ id }, index) => [id, index]));
+  const { identities, library, newGames, knownGames, addedEntries, repeated, otherTitles, notImported, withoutNumber } = result;
+  return JSON.stringify([
+    identities.map(({ id, title, platform }) => [known.has(id) ? id : null, title, platform]),
+    library.map(({ id, identityId, status, memberId, price, currencyCode, playtimeForeverMin }) => [
+      id,
+      places.get(identityId),
+      status,
+      memberId,
+      price,
+      currencyCode,
+      playtimeForeverMin,
+    ]),
+    [newGames, knownGames, addedEntries, repeated, otherTitles, notImported, withoutNumber],
+  ]);
 }
 
 /** The rows whose status was not understood, and whose new game gets one from another row of the file. */
