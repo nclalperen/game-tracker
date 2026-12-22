@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import clsx from "clsx";
 import {
   addWishlistItem,
+  db,
   removeWishlistItem,
   restoreWishlistItems,
   WISHLIST_SOURCE_USER,
@@ -9,12 +10,38 @@ import {
   type DealView,
   type WishlistItem,
 } from "@/db";
-import { getDealView, listDealViews, scoreDealsTogether } from "@/deals/derive";
+import { currentOffer, getDealView, listDealViews, scoreDealsTogether } from "@/deals/derive";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
 import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
 
 const MAX_DEALS = 50;
+
+/** The person's own entries for one game, as this page last saw them, and the region of their amounts. */
+type HeldWish = { region: string; items: WishlistItem[]; removedElsewhere?: boolean };
+
+/** The person's own wishlist entries by game: all of them, or those of one game. */
+async function readOwnWishes(appid?: number): Promise<Map<number, HeldWish>> {
+  return db.transaction("r", db.settings, db.wishlists, async () => {
+    const region = await getSteamRegion();
+    const items = await db.wishlists.where("source").equals(WISHLIST_SOURCE_USER).toArray();
+    const held = new Map<number, HeldWish>();
+    for (const item of items) {
+      if (appid != null && item.appid !== appid) continue;
+      held.set(item.appid, { region, items: [...(held.get(item.appid)?.items ?? []), item] });
+    }
+    return held;
+  });
+}
+
+/** Puts entries back as they were. If a newer one was made meanwhile, that one stays. */
+async function putBack({ region, items, removedElsewhere }: HeldWish): Promise<void> {
+  const outdated = removedElsewhere && currentOffer({ wishlists: items, inLibrary: false })?.final == null;
+  const entries = outdated ? items.map(withoutSteamAmounts) : items;
+  const restored = await saveForRegion(region, () => restoreWishlistItems(entries));
+  // The amounts are from a region that was left meanwhile.
+  if (!restored) await restoreWishlistItems(items.map(withoutSteamAmounts));
+}
 
 function formatSaleEnds(iso?: string | null): string {
   if (!iso) return "—";
@@ -34,7 +61,10 @@ export default function DealsPage(): JSX.Element {
   const [pendingWishlistAppIds, setPendingWishlistAppIds] = useState<Set<number>>(new Set());
 
   // What was taken off the wishlist here. Its card stays until the page is left, so it can be put back.
-  const takenOff = useRef(new Map<number, { region: string; items: WishlistItem[] }>());
+  const takenOff = useRef(new Map<number, HeldWish>());
+  // The entries as last read here. Another tab may take one off, and this page can still put it back.
+  const lastSeen = useRef(new Map<number, HeldWish>());
+  const [withoutSteamNumber, setWithoutSteamNumber] = useState(0);
 
   const { manual: manualWishlistAppIds, all: allWishlistAppIds, refresh: refreshWishlist } =
     useWishlistSnapshot((message) => setError(message));
@@ -45,7 +75,10 @@ export default function DealsPage(): JSX.Element {
       setLoading(true);
       setError(null);
       try {
-        const wished = await listDealViews();
+        const [wished, ownWishes] = await Promise.all([listDealViews(), readOwnWishes()]);
+        if (cancelled) return;
+        lastSeen.current = ownWishes;
+        for (const appid of ownWishes.keys()) takenOff.current.delete(appid);
         const listed = new Set(wished.map((view) => view.appid));
         const off = [...takenOff.current].filter(([appid]) => !listed.has(appid));
         const kept = await Promise.all(off.map(([appid, { items }]) => getDealView(appid, items)));
@@ -55,6 +88,7 @@ export default function DealsPage(): JSX.Element {
           .sort((a, b) => b.dealScore - a.dealScore)
           .filter((view, index) => index < MAX_DEALS || takenOff.current.has(view.appid));
         setDeals(sorted);
+        setWithoutSteamNumber(wished.filter((view) => view.appid <= 0).length);
       } catch (err) {
         if (!cancelled) {
           const message =
@@ -87,21 +121,22 @@ export default function DealsPage(): JSX.Element {
         next.add(appid);
         return next;
       });
-      const removedHere = takenOff.current.get(appid);
       try {
         if (manualWishlistAppIds.has(appid)) {
           const region = await getSteamRegion();
           const items = await removeWishlistItem(appid, WISHLIST_SOURCE_USER);
+          const seen = lastSeen.current.get(appid);
           if (items.length) takenOff.current.set(appid, { region, items });
-        } else if (removedHere) {
-          const { region, items } = removedHere;
-          const restored = await saveForRegion(region, () => restoreWishlistItems(items));
-          // The amounts are from a region that was left meanwhile.
-          if (!restored) await restoreWishlistItems(items.map(withoutSteamAmounts));
-          takenOff.current.delete(appid);
+          else if (seen && !takenOff.current.has(appid)) takenOff.current.set(appid, { ...seen, removedElsewhere: true });
         } else {
-          await addWishlistItem({ appid, title: deal.title });
+          const seen = lastSeen.current.get(appid);
+          const held = takenOff.current.get(appid) ?? (seen && { ...seen, removedElsewhere: true });
+          if (held) await putBack(held);
+          else await addWishlistItem({ appid, title: deal.title });
+          takenOff.current.delete(appid);
         }
+        const saved = (await readOwnWishes(appid)).get(appid);
+        if (saved) lastSeen.current.set(appid, saved);
         const view = await getDealView(appid, takenOff.current.get(appid)?.items);
         if (view) {
           setDeals((shown) => scoreDealsTogether(shown.map((other) => (other.appid === appid ? view : other))));
@@ -161,8 +196,9 @@ export default function DealsPage(): JSX.Element {
         </div>
       ) : deals.length === 0 ? (
         <div className="rounded-3xl border border-dashed border-zinc-200 bg-white p-6 text-center text-sm text-zinc-500 shadow-sm">
-          No deals yet. This page shows the games on your wishlist that are not in your library. Add some in Explore, or
-          import your Steam wishlist.
+          {withoutSteamNumber > 0
+            ? `No deals yet. ${withoutSteamNumber === 1 ? "1 game" : `${withoutSteamNumber} games`} on your wishlist can't be listed here, because this page needs a game's Steam number to know its price.`
+            : "No deals yet. This page shows the games on your wishlist that are not in your library. Add some in Explore, or import your Steam wishlist."}
         </div>
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

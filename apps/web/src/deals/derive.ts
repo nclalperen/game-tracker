@@ -48,8 +48,6 @@ export type SavedPrices = {
   price?: SteamPriceRow | null;
   wishlists: WishlistItem[];
   inLibrary: boolean;
-  /** Entries just taken off the wishlist. Their amounts don't count, but they still know when a sale ended. */
-  removed?: WishlistItem[];
 };
 
 /**
@@ -72,10 +70,13 @@ function isLeftover({ price, wishlists, inLibrary }: SavedPrices): boolean {
  * The amounts and their currency come from one record, so a price never borrows another's.
  */
 export function currentOffer(saved: SavedPrices): Offer | null {
-  const { price, wishlists, removed = [] } = saved;
-  const offers: Offer[] = price && !isLeftover(saved) ? [price, ...wishlists] : wishlists;
+  const { price, wishlists } = saved;
   const now = Date.now();
-  const ends = [...wishlists, ...removed].map((item) => timeOf(item.saleEndISO));
+  // A sale end saved with the Steam price is only about that price: the wishlist may know better by now.
+  const priceEnd = timeOf(price?.saleEndISO);
+  const priceOver = priceEnd <= now && timeOf(price?.lastFetchedISO) < priceEnd;
+  const offers: Offer[] = price && !priceOver && !isLeftover(saved) ? [price, ...wishlists] : wishlists;
+  const ends = wishlists.map((item) => timeOf(item.saleEndISO));
   const lastEnd = Math.max(0, ...ends.filter((end) => end <= now));
   const valid = offers
     .filter((offer) => timeOf(offer.lastFetchedISO) >= lastEnd)
@@ -85,7 +86,7 @@ export function currentOffer(saved: SavedPrices): Offer | null {
   // The import look-up saves a price without its discount. A record with the same price may know it.
   const same = valid.filter((offer) => offer.final === best.final && offer.currency === best.currency);
   const discountPercent = best.discountPercent ?? same.find((offer) => offer.discountPercent != null)?.discountPercent ?? null;
-  const running = [best, ...valid].find((offer) => timeOf(offer.saleEndISO) > now);
+  const running = [best, ...valid.filter((offer) => offer !== price)].find((offer) => timeOf(offer.saleEndISO) > now);
   return { ...best, discountPercent, saleEndISO: discountPercent === 0 ? null : (running?.saleEndISO ?? null) };
 }
 
@@ -107,7 +108,7 @@ export function toDealView(
   price: SteamPriceRow | null | undefined,
   /** One entry, or all entries of the game with the one to name it after first. */
   wishlist: WishlistItem | WishlistItem[] | null | undefined,
-  /** Entries just taken off the wishlist. */
+  /** Entries just taken off the wishlist. They still give the game its name. */
   removed: WishlistItem[] = [],
 ): DealView {
   const wishlists = [wishlist ?? []].flat();
@@ -127,7 +128,7 @@ export function toDealView(
   const criticScore = selectCriticScore(identity);
   const ttbMainH = identity?.ttbMedianMainH ?? library?.ttbMedianMainH ?? null;
 
-  const offer = currentOffer({ price, wishlists, inLibrary: Boolean(library), removed });
+  const offer = currentOffer({ price, wishlists, inLibrary: Boolean(library) });
   const priceFinal = offer?.final ?? null;
   const priceInitial = offer?.initial ?? null;
   const currency = offer?.currency ?? null;

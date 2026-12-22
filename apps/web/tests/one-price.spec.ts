@@ -1,5 +1,6 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { dumpStores } from "./data-helpers";
+import { dumpStores, useDownloads } from "./data-helpers";
 import { openEmptyApp, putRows, type Rows } from "./suggestions-library";
 
 const DAY = 86_400_000;
@@ -296,4 +297,202 @@ test("a wish taken off and put back in Deals is the same entry, and its ended sa
   await page.goto("/wishlist");
   expect(await onWishlist(page, "Ending")).toEqual(["-", "—", "-", "-"]);
   expect(await onWishlist(page, "Running")).toEqual(["$8", "-60%", await dateOf(page, at(-1)), "5d"]);
+});
+
+const ENDED = { saleEndISO: at(-1) };
+const [REMOVED_ON, OWNED, NOT_OWNED] = [["Wishlist", "Explore", "Deals"], "owned", "wished only"];
+/** One game per way to take a wish off. Deals doesn't list owned games. */
+const WAYS = REMOVED_ON.flatMap((where) => [OWNED, NOT_OWNED].map((kind) => ({ where, kind })))
+  .filter(({ where, kind }) => !(where === "Deals" && kind === OWNED))
+  .map((way, index) => ({ ...way, appid: index + 1, title: `${way.where} ${way.kind}` }));
+
+for (const version of ["browser version", "desktop app"]) {
+  test(`an ended sale stays gone when the wish is taken off, ${version}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const desktop = version === "desktop app";
+    if (desktop) await mockSteam(page, { initial: 2000, final: 2000 });
+    await start(page, {
+      identities: WAYS.map(({ appid, title }) => identity(appid, title)),
+      library: WAYS.filter(({ kind }) => kind === OWNED).map(({ appid }) => owned(appid)),
+      steamPrices: WAYS.map(({ appid }) => ({ appid, ...amounts(2000, 400, 2) })),
+      wishlists: WAYS.map(({ appid, title }) => wish(appid, title, 2000, 400, 2, ENDED)),
+      rawgLists: [explore(...WAYS.map(({ appid, title }): [number, string] => [appid, title]))],
+    });
+    const before = (await dumpStores(page)).steamPrices;
+    for (const where of REMOVED_ON) {
+      await page.goto(`/${where.toLowerCase()}`);
+      for (const { title } of WAYS.filter((way) => way.where === where)) {
+        if (where === "Wishlist") {
+          const row = page.getByRole("row").filter({ hasText: `Zzyx ${title}` });
+          await row.getByRole("button", { name: "Remove manual" }).click();
+          await expect(row).toHaveCount(0);
+        } else {
+          await card(page, title).getByRole("button", { name: "Wishlisted", exact: true }).click();
+          await expect(card(page, title).getByRole("button", { name: "Wishlist", exact: true })).toBeEnabled();
+        }
+      }
+    }
+    const { wishlists, steamPrices } = await dumpStores(page);
+    expect(wishlists).toEqual([]);
+    expect(steamPrices).toEqual(before.map((row) => ({ ...row, ...ENDED })));
+
+    const [price, perHour] = desktop ? ["$20", "$2"] : [null, "—"];
+    await page.goto("/");
+    for (const { title } of WAYS.filter(({ kind }) => kind === OWNED)) await expectDetails(page, title, price, null, perHour);
+    if (desktop) expect(new Set(await asked(page))).toEqual(new Set(["1 fresh", "3 fresh"]));
+    await page.goto("/explore");
+    for (const { title } of WAYS) await expectDetails(page, title, price, null, perHour);
+    if (desktop) expect(new Set(await asked(page))).toEqual(new Set(["2 fresh", "4 fresh", "5 fresh"]));
+
+    for (const { title } of WAYS) {
+      await card(page, title).getByRole("button", { name: "Wishlist", exact: true }).click();
+      await expect(card(page, title).getByRole("button", { name: "Wishlisted" })).toBeEnabled();
+    }
+    await page.goto("/wishlist");
+    for (const { title } of WAYS) {
+      expect(await onWishlist(page, title)).toEqual(desktop ? ["$20", "-0%", await dateOf(page, at(0)), "-"] : ["-", "—", "-", "-"]);
+    }
+    await page.goto("/deals");
+    await expect(page.getByRole("article")).toHaveCount(3);
+    await expect(page.getByText(/\$4|-80%/)).toHaveCount(0);
+  });
+}
+
+/** What a Steam sync does with the wishlist it got. */
+const sync = (page: Page, items: object[]) =>
+  page.evaluate(async (items) => {
+    const { upsertWishlist } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await upsertWishlist(items);
+  }, items);
+
+test("a sale ends on time after a Steam sync no longer lists the game", async ({ page }) => {
+  const end = new Date(Date.now() + 10_000).toISOString();
+  await start(page, {
+    identities: [identity(1, "Dropped")],
+    library: [owned(1)],
+    steamPrices: [{ appid: 1, ...amounts(2000, 400, 2) }],
+    wishlists: [
+      wish(1, "Dropped", 2000, 400, 2, { source: "steam", saleEndISO: end }),
+      // The same game twice, as the person's own wish. It doesn't know about the sale's end.
+      wish(1, "Dropped", 2000, 400, 2),
+    ],
+  });
+  await page.reload();
+  await sync(page, [wish(2, "Other", 2000, 2000, 0, { source: "steam" })]);
+  await expectDetails(page, "Dropped", "$4", "-80%", "$0.40");
+  await page.waitForTimeout(Math.max(0, Date.parse(end) - Date.now() + 200));
+  await expectDetails(page, "Dropped", null, null, "—");
+  await page.goto("/wishlist");
+  expect(await onWishlist(page, "Dropped")).toEqual(["-", "—", "-", "-"]);
+});
+
+test("a newer price from a sync outlives the sale end of the entry it replaces", async ({ page }) => {
+  await start(page, {
+    steamPrices: [{ appid: 1, ...amounts(2000, 400, 2) }],
+    wishlists: [wish(1, "Raised", 2000, 400, 2, { source: "steam", saleEndISO: new Date(Date.now() + 4000).toISOString() })],
+  });
+  await sync(page, [wish(1, "Raised", 2000, 2000, 0, { source: "steam" })]);
+  await page.waitForTimeout(4200);
+  await page.goto("/wishlist");
+  expect(await onWishlist(page, "Raised")).toEqual(["$20", "-0%", await dateOf(page, at(0)), "-"]);
+});
+
+test("a backup keeps the sale end of a saved price, and one without it still works", async ({ page }) => {
+  await useDownloads(page);
+  await start(page, {
+    identities: [identity(1, "Backed up")],
+    library: [owned(1)],
+    steamPrices: [{ appid: 1, ...amounts(2000, 400, 2), ...ENDED }],
+  });
+  const before = (await dumpStores(page)).steamPrices;
+  await page.goto("/settings#keys");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save a backup" }).click();
+  const file = JSON.parse(await readFile(await (await download).path(), "utf8"));
+  expect(file.tables.steamPrices).toEqual(before);
+
+  const restore = async () => {
+    await page.goto("/settings#keys");
+    await page.getByLabel("Backup file").setInputFiles({
+      name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)),
+    });
+    const reloaded = page.waitForEvent("load");
+    await page.getByRole("dialog").getByRole("button", { name: /restore$/i }).click();
+    await reloaded;
+    await expect(page.getByRole("status").filter({ hasText: "Backup restored" })).toBeVisible();
+    await page.goto("/");
+  };
+  await restore();
+  expect((await dumpStores(page)).steamPrices).toEqual(before);
+  await expectDetails(page, "Backed up", null, null, "—");
+
+  delete file.tables.steamPrices[0].saleEndISO;
+  await restore();
+  expect((await dumpStores(page)).steamPrices).toEqual(file.tables.steamPrices);
+  await expectDetails(page, "Backed up", "$4", "-80%", "$0.40");
+});
+
+test("a wish taken off in another tab comes back as the same entry, and never over a newer one", async ({ page }) => {
+  const mine = { notes: "for the holidays", priority: 3, platform: "PC" };
+  await start(page, {
+    wishlists: [
+      wish(1, "Running", 2000, 800, 1, { id: 1, ...mine }),
+      wish(2, "Over", 2000, 800, 2, { id: 2, ...mine, ...ENDED }),
+      wish(3, "Newer", 2000, 800, 1, { id: 3, ...mine }),
+    ],
+  });
+  const before = (await dumpStores(page)).wishlists;
+  const other = await page.context().newPage();
+  for (const tab of [page, other]) {
+    await tab.goto("/deals");
+    await expect(tab.getByRole("button", { name: "Wishlisted" })).toHaveCount(3);
+  }
+  const toggle = async (tab: Page, title: string, from: string, to: string) => {
+    await card(tab, title).getByRole("button", { name: from, exact: true }).click();
+    await expect(card(tab, title).getByRole("button", { name: to, exact: true })).toBeEnabled();
+  };
+  for (const title of ["Running", "Over", "Newer"]) await toggle(page, title, "Wishlisted", "Wishlist");
+  expect((await dumpStores(page)).wishlists).toEqual([]);
+
+  for (const title of ["Running", "Over"]) await toggle(other, title, "Wishlist", "Wishlisted");
+  const emptied = { currency: null, initial: null, final: null, discountPercent: null, saleEndISO: null };
+  expect((await dumpStores(page)).wishlists).toEqual([before[0], { ...before[1], ...emptied }]);
+  await expect(card(other, "Running")).toContainText("$8");
+
+  // Both tabs still hold the older entry of this one.
+  await page.evaluate(async () => {
+    const { db, addWishlistItem } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const id = await addWishlistItem({ appid: 3, title: "Zzyx Newer", notes: "written later" });
+    await db.wishlists.update(id, { priority: 1 });
+  });
+  const newer = (await dumpStores(page)).wishlists.find((item) => item.appid === 3);
+  await toggle(other, "Newer", "Wishlisted", "Wishlist");
+  await toggle(other, "Newer", "Wishlist", "Wishlisted");
+  expect((await dumpStores(page)).wishlists.find((item) => item.appid === 3)).toEqual(newer);
+});
+
+test("putting entries back leaves newer ones and other games alone", async ({ page }) => {
+  const newer = wish(1, "Same", 2000, 500, 0, { id: 7, notes: "new" });
+  const other = wish(2, "Other", 2000, 500, 0, { id: 3 });
+  await start(page, { wishlists: [newer, other] });
+  // The first is on the wishlist again. The number of the second now belongs to another game.
+  const old = [wish(1, "Same", 2000, 800, 1, { id: 1, notes: "old" }), wish(4, "Back", 2000, 800, 1, { id: 3, notes: "back" })];
+  await page.evaluate(async (items) => {
+    const { restoreWishlistItems } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await restoreWishlistItems(items);
+  }, old);
+  const { wishlists } = await dumpStores(page);
+  expect(wishlists).toEqual([other, newer, { ...old[1], id: expect.any(Number) }]);
+});
+
+test("Deals says why wished games without a Steam number aren't listed", async ({ page }) => {
+  await start(page, { wishlists: [wish(-105, "Numberless", 0, 0, 0, { final: null, initial: null, discountPercent: null })] });
+  await page.goto("/deals");
+  const text = (games: string) =>
+    `No deals yet. ${games} on your wishlist can't be listed here, because this page needs a game's Steam number to know its price.`;
+  await expect(page.getByText(text("1 game"))).toBeVisible();
+  await expect(page.getByText("Add some in Explore")).toHaveCount(0);
+  await putRows(page, { wishlists: [wish(-106, "Numberless too", 0, 0, 0)] });
+  await page.reload();
+  await expect(page.getByText(text("2 games"))).toBeVisible();
 });
