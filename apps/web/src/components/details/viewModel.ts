@@ -31,8 +31,12 @@ function pickFirstNumber(values: Array<number | null | undefined>): number | nul
   return null;
 }
 
-/** Names where the hours to beat come from. Lookups always leave a source, so without one they are the person's own. */
-function describeTtbSource(source: Identity["ttbSource"] | null): string {
+/**
+ * Names where the hours to beat come from. Lookups always leave a source, so without one they are the
+ * person's own. Only the sample games bring hours that are neither, and those get no name.
+ */
+function describeTtbSource(identityId: string, source: Identity["ttbSource"] | null): string | null {
+  if (!source && identityId.startsWith("sample-")) return null;
   if (!source || source === "manual") return "Your own";
   if (source === "rawg") return "RAWG";
   // "html" is a time read from the HowLongToBeat page.
@@ -103,10 +107,10 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
 
   if (identityTtb != null) {
     ttbValue = identityTtb;
-    ttbSourceLabel = describeTtbSource(identity.ttbSource ?? null);
+    ttbSourceLabel = describeTtbSource(identity.id, identity.ttbSource ?? null);
   } else if (libraryTtb != null) {
     ttbValue = libraryTtb;
-    ttbSourceLabel = describeTtbSource(null);
+    ttbSourceLabel = describeTtbSource(identity.id, null);
   } else if (rawgTtb != null) {
     ttbValue = rawgTtb;
     ttbSourceLabel = "RAWG";

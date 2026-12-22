@@ -128,3 +128,116 @@ test("hours from a spreadsheet are your own, looked-up hours say HLTB", async ({
   await expect(dialog).toBeHidden();
   await source("From my sheet", "14h", "Your own");
 });
+
+test("a price of 0 costs nothing per hour, whatever Steam asks today", async ({ page }) => {
+  await openGames(page, [{ title: "Gift", game: { appid: 500, ttbMedianMainH: 10 }, entry: { price: 0 } }]);
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const lastFetchedISO = new Date().toISOString();
+    await db.steamPrices.put({ appid: 500, currency: "USD", initial: 4000, final: 4000, discountPercent: 0, lastFetchedISO });
+  });
+  await page.reload();
+  await open(page, "Gift");
+  await expect(fact(page, "Gift", "Steam price now")).toHaveText("$40");
+  await expect(fact(page, "Gift", "You paid")).toHaveText("Free");
+  await expect(fact(page, "Gift", "Cost per hour")).toHaveText("—");
+});
+
+const numbered = (count: number): Game[] =>
+  Array.from({ length: count }, (_, index) => ({ title: `Game ${String(index).padStart(2, "0")}` }));
+
+const opener = (page: Page, title: string) => card(page, title).getByRole("button", { name: title, exact: true });
+
+const titleTop = (page: Page, title: string) => opener(page, title).evaluate((el) => el.getBoundingClientRect().top);
+
+/** Opens a game that is on screen and waits until its details are there and nothing moves any more. */
+async function openAndSettle(page: Page, title: string) {
+  await opener(page, title).click();
+  await expect(fact(page, title, "You paid")).toBeVisible();
+  await page.waitForTimeout(1200);
+}
+
+for (const [width, height, columns] of [
+  [1280, 800, 3],
+  [1024, 768, 2],
+  [768, 1024, 2],
+  [375, 812, 1],
+] as const) {
+  test.describe(`at ${width} px`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("the title of a second opened game stays where it was clicked", async ({ page }) => {
+      await openGames(page, numbered(41));
+      const row = columns * 3;
+      // The next game in the same row, one in the next row, and one from the end of the row after that.
+      for (const second of [...(columns > 1 ? [row + 1] : []), row + columns, row + columns * 3 - 1]) {
+        const titles = [row, second].map((index) => `Game ${String(index).padStart(2, "0")}`);
+        await page.reload();
+        await openAndSettle(page, titles[0]);
+        await opener(page, titles[1]).evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.waitForTimeout(300);
+        const before = await titleTop(page, titles[1]);
+        await openAndSettle(page, titles[1]);
+        await expect(opener(page, titles[1])).toBeInViewport({ ratio: 1 });
+        expect(Math.abs((await titleTop(page, titles[1])) - before)).toBeLessThanOrEqual(2);
+      }
+    });
+  });
+}
+
+test("Tab goes through the games in the order they are seen", async ({ page }) => {
+  await openGames(page, numbered(12));
+  // Rows of three: 03, 04 and 05 are the second one.
+  for (const [opened, next] of [["Game 04", "Game 03"], ["Game 05", "Game 03"]]) {
+    await openAndSettle(page, opened);
+    await opener(page, opened).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("button", { name: "Edit Game 02" })).toBeFocused();
+    await expect(page.getByRole("button", { name: "Edit Game 02" })).toBeInViewport();
+
+    await card(page, opened).getByRole("tab").last().focus();
+    const outside = () =>
+      page.evaluate((title) => {
+        const article = document.activeElement?.closest("article");
+        const name = article?.querySelector(".game-card__open")?.textContent ?? "none";
+        return name === title ? null : name;
+      }, opened);
+    for (let step = 0; step < 5 && (await outside()) === null; step++) await page.keyboard.press("Tab");
+    expect(await outside()).toBe(next);
+    await expect(opener(page, next)).toBeFocused();
+
+    // Closing puts the game back in its place and leaves the keyboard on its title.
+    await opener(page, opened).focus();
+    await page.keyboard.press("Enter");
+    await expect(opener(page, opened)).toHaveAttribute("aria-expanded", "false");
+    await expect(opener(page, opened)).toBeFocused();
+    await expect(page.getByRole("article").nth(4)).toContainText("Game 04");
+  }
+});
+
+for (const colorScheme of ["light", "dark"] as const) {
+  test(`the Edit column has an edge of its own, ${colorScheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme });
+    await openSamples(page);
+    await page.getByRole("button", { name: "Show as table" }).click();
+    const cell = page.getByRole("cell", { name: "Edit Hades" });
+    await expect(cell).toBeVisible();
+    const { x, y, height } = (await cell.boundingBox())!;
+    // The strip beside the column, without the lines between the rows. Plain table is one single colour there.
+    const strip = await page.screenshot({ clip: { x: x - 6, y: y + 6, width: 6, height: height - 12 } });
+    const colors = await page.evaluate(async (png) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      canvas.drawImage(image, 0, 0);
+      return new Set(new Uint32Array(canvas.getImageData(0, 0, image.width, image.height).data.buffer)).size;
+    }, strip.toString("base64"));
+    expect(colors).toBeGreaterThan(2);
+  });
+}
+
+test("the hours of sample games are not called your own", async ({ page }) => {
+  await openSamples(page);
+  await open(page, "Hades");
+  await expect(fact(page, "Hades", "Time to beat")).toHaveText("20h");
+  await expect(fact(page, "Hades", "TTB source")).toHaveText("-");
+});

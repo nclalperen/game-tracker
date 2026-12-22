@@ -114,7 +114,7 @@ export default function GameDetails({
       ? { amount: Number(primaryEntry.price), currency: primaryEntry.currencyCode ?? null }
       : null;
   const valuePerHour = useMemo(() => {
-    const price = paid?.currency ? paid : steamPrice;
+    const price = paid?.currency || paid?.amount === 0 ? paid : steamPrice;
     const hours = data?.ttb.value;
     if (!price || hours == null || !Number.isFinite(hours) || hours <= 0) return null;
     const value = pricePerHour(price.amount, hours);

@@ -1,7 +1,65 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactElement } from "react";
 import { defaultRangeExtractor, useWindowVirtualizer, type Range } from "@tanstack/react-virtual";
 
 type Layout = { columns: number; top: number };
+
+const HOLD_MS = 1000;
+const HOLD_MARGIN = 16;
+const TAKES_OVER = ["wheel", "touchmove", "pointerdown", "keydown"] as const;
+
+/**
+ * Keeps the title of a game that is being opened where it was clicked. The game that closes for it
+ * can take a few thousand pixels away above it. Any input by the person ends the hold.
+ */
+function useTitleHold() {
+  const held = useRef<{ title: Element; top: number; until: number } | null>(null);
+
+  const keep = useCallback(() => {
+    if (!held.current) return;
+    const { title, top, until } = held.current;
+    if (!title.isConnected || performance.now() > until) {
+      held.current = null;
+      return;
+    }
+    const moved = title.getBoundingClientRect().top - top;
+    if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: "instant" });
+  }, []);
+
+  const hold = useCallback(
+    (event: MouseEvent) => {
+      const title = (event.target as Element).closest('.game-card__open[aria-expanded="false"]');
+      if (!title) return;
+      const { top, height } = title.getBoundingClientRect();
+      const lowest = window.innerHeight - height - HOLD_MARGIN;
+      const wanted = Math.max(HOLD_MARGIN, Math.min(top, lowest));
+      held.current = { title, top: wanted, until: performance.now() + HOLD_MS };
+      const step = () => {
+        keep();
+        if (held.current?.title === title) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    },
+    [keep],
+  );
+
+  useEffect(() => {
+    const release = () => {
+      held.current = null;
+    };
+    for (const type of TAKES_OVER) window.addEventListener(type, release, { capture: true, passive: true });
+    return () => {
+      release();
+      for (const type of TAKES_OVER) window.removeEventListener(type, release, { capture: true });
+    };
+  }, []);
+
+  return { hold, keep };
+}
+
+/** An opened game takes its whole row, so it comes first there, for the eye and for the Tab key alike. */
+function openedFirst<T>(cards: Array<{ item: T; card: ReactElement<{ expanded: boolean }> }>) {
+  return [...cards].sort((a, b) => Number(b.card.props.expanded) - Number(a.card.props.expanded));
+}
 
 /**
  * A card grid that only renders the rows near the screen, so a library of
@@ -18,7 +76,8 @@ export default function CardGrid<T>({
 }: {
   items: T[];
   getKey: (item: T) => string;
-  renderCard: (item: T) => ReactNode;
+  /** The card says in `expanded` whether its game is open. */
+  renderCard: (item: T) => ReactElement<{ expanded: boolean }>;
   /** Preferred card width in pixels. Cards shrink to fit narrower screens. */
   cardWidth: number;
   gap: number;
@@ -69,6 +128,10 @@ export default function CardGrid<T>({
     getItemKey: (index) => `${columns}:${getKey(items[index * columns])}`,
   });
 
+  // After every render, before it is painted. Declared last, so it corrects what the virtualizer did.
+  const { hold, keep } = useTitleHold();
+  useLayoutEffect(keep);
+
   return (
     <div
       ref={gridRef}
@@ -76,6 +139,7 @@ export default function CardGrid<T>({
       aria-label={label}
       className="relative w-full"
       style={{ height: virtualizer.getTotalSize() }}
+      onClickCapture={hold}
       onBlur={() => setFocusedRow(null)}
     >
       {virtualizer.getVirtualItems().map((virtualRow) => {
@@ -94,9 +158,11 @@ export default function CardGrid<T>({
             }}
             onFocus={() => setFocusedRow(virtualRow.index)}
           >
-            {items.slice(start, start + columns).map((item, offset) => (
+            {openedFirst(
+              items.slice(start, start + columns).map((item) => ({ item, card: renderCard(item) })),
+            ).map(({ item, card }, offset) => (
               <div key={getKey(item)} role="listitem" aria-setsize={items.length} aria-posinset={start + offset + 1}>
-                {renderCard(item)}
+                {card}
               </div>
             ))}
           </div>
