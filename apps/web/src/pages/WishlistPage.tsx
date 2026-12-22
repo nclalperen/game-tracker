@@ -217,7 +217,12 @@ export default function WishlistPage(): JSX.Element {
           No wishlisted games yet. Import from Steam or add favourites from Explore and Deals.
         </div>
       ) : (
-        <div className="rounded-3xl border border-zinc-200 bg-white shadow-sm">
+        <div
+          role="region"
+          aria-label="Wishlist games"
+          tabIndex={0}
+          className="overflow-x-auto rounded-3xl border border-zinc-200 bg-white shadow-sm"
+        >
           <table className="w-full text-sm">
             <thead>
               <tr className="text-xs uppercase tracking-wide text-zinc-500">
