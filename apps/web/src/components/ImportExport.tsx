@@ -100,6 +100,9 @@ async function libraryRows(): Promise<Record<string, unknown>[]> {
       price: item.price,
       currencyCode: item.currencyCode,
       acquiredAt: item.acquiredAt,
+      // Tells games of one title apart. The wizard finds the address in any column, so the
+      // name must not have "store", "game" or "service" in it, which it takes for other fields.
+      steamLink: identity?.appid ? `https://store.steampowered.com/app/${identity.appid}` : undefined,
       // Two decimals are enough to get the exact minutes back.
       hoursPlayed: playtimeForeverMin == null ? undefined : Number((playtimeForeverMin / 60).toFixed(2)),
       ...item,
