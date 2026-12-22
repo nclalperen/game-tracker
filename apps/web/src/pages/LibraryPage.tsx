@@ -133,15 +133,7 @@ export default function LibraryPage() {
       </div>
       <ReOnboarding />
 
-      {isEmpty ? (
-        <section className="card space-y-3">
-          <h2 className="text-lg font-semibold">Your library is empty</h2>
-          <p>Import your games from Steam or a spreadsheet to start.</p>
-          <button type="button" className="btn" onClick={() => setWizardOpen(true)}>
-            Import games
-          </button>
-        </section>
-      ) : (
+      {isEmpty ? null : (
         <FilterBar filters={filters} onChange={updateFilters} members={members}>
           <button type="button" className="btn-ghost" onClick={() => setView(view === "cards" ? "table" : "cards")}>
             {view === "cards" ? "Show as table" : "Show as cards"}

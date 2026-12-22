@@ -17,10 +17,17 @@ test.beforeEach(async ({ page }) => {
   await page.route(/api\.rawg\.io/, (route) => route.abort());
 });
 
+/** Opens the library with the four sample games in it. */
+async function openSamples(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Look around with sample games" }).click();
+  await expect(card(page, "Hades")).toBeVisible();
+}
+
 /** Fills the library with numbered games, so any size can be tested. */
 async function seedLibrary(page: Page, count: number) {
   await page.goto("/");
-  await expect(card(page, "Hades")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Where are your games now?" })).toBeVisible();
   await page.evaluate(async (total) => {
     const [{ name }] = await indexedDB.databases();
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -37,7 +44,7 @@ async function seedLibrary(page: Page, count: number) {
         identityId: `t${id}`,
         memberId: "you",
         status: index % 2 ? "Beaten" : "Backlog",
-        priceTRY: index + 1,
+        price: index + 1,
         currencyCode: "EUR",
         ttbMedianMainH: 10,
       });
@@ -72,7 +79,7 @@ test("every page opens from the navigation", async ({ page }) => {
 });
 
 test("covers show on the first launch", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   const cover = card(page, "Hades").getByRole("img", { name: "Hades cover" });
   await expect(cover).toBeVisible();
   await expect.poll(() => cover.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
@@ -81,17 +88,16 @@ test("covers show on the first launch", async ({ page }) => {
 
 test("covers stay off when they are turned off", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("covers_enabled", "0"));
-  await page.goto("/");
+  await openSamples(page);
   await expect(card(page, "Hades").getByRole("img", { name: "Hades, no cover" })).toBeVisible();
 });
 
 test("a game opens with its local data when RAWG is missing", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   const game = card(page, "Hades");
   await game.getByRole("button", { name: "Hades", exact: true }).click();
   await expect(game.getByText("You paid")).toBeVisible();
-  // The sample price has no currency, so the app asks for one instead of guessing.
-  await expect(game.getByText("Set currency").first()).toBeVisible();
+  await expect(game.getByText("$24.99").first()).toBeVisible();
   await expect(game.getByRole("heading", { name: "Finish planner" })).toBeVisible();
   await expect(page.getByText(/unable to load/i)).toHaveCount(0);
 
@@ -104,7 +110,7 @@ test("a game opens with its local data when RAWG is missing", async ({ page }) =
 
 test("cards and table only render what is near the screen", async ({ page }) => {
   await seedLibrary(page, 3000);
-  await expect(page.getByText("3,002 games")).toBeVisible();
+  await expect(page.getByText("3,000 games")).toBeVisible();
   expect(await page.getByRole("article").count()).toBeLessThan(40);
 
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
@@ -113,7 +119,7 @@ test("cards and table only render what is near the screen", async ({ page }) => 
 
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.getByRole("button", { name: "Show as table" }).click();
-  await expect(page.getByRole("rowheader", { name: "Hades" })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: "Test Game 0000" })).toBeVisible();
   expect(await page.getByRole("row").count()).toBeLessThan(60);
 });
 
@@ -140,7 +146,7 @@ test("search, filters and sorting work together", async ({ page }) => {
 });
 
 test("editing keeps an unknown price unknown and closes with the focus back", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   const title = "Ori and the Will of the Wisps";
   const edit = page.getByRole("button", { name: `Edit ${title}` });
   await edit.click();
@@ -159,29 +165,28 @@ test("editing keeps an unknown price unknown and closes with the focus back", as
   await expect(edit).toBeFocused();
 });
 
-test("an empty library offers an import and no filters", async ({ page }) => {
+test("an empty library asks where the games are and shows no filters", async ({ page }) => {
   page.on("dialog", (prompt) => prompt.accept());
-  await page.goto("/");
-  for (const title of ["Hades", "Ori and the Will of the Wisps"]) {
+  await openSamples(page);
+  for (const title of ["Hades", "Ori and the Will of the Wisps", "Celeste", "Outer Wilds"]) {
     await page.getByRole("button", { name: `Edit ${title}` }).click();
     await page.getByRole("button", { name: "Delete game" }).click();
     await expect(card(page, title)).toHaveCount(0);
   }
-  await expect(page.getByRole("heading", { name: "Your library is empty" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Where are your games now?" })).toBeVisible();
   await expect(page.getByRole("searchbox")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Import games" })).toBeVisible();
 });
 
 test("a price is saved with the currency that was chosen", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   await page.getByRole("button", { name: "Edit Hades" }).click();
   await page.getByRole("combobox", { name: "Currency" }).selectOption("EUR");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(card(page, "Hades").getByText("€299")).toBeVisible();
+  await expect(card(page, "Hades").getByText("€24.99")).toBeVisible();
 });
 
 test("deleting a game asks first", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   await page.getByRole("button", { name: "Edit Hades" }).click();
   page.once("dialog", (prompt) => prompt.dismiss());
   await page.getByRole("button", { name: "Delete game" }).click();
@@ -192,7 +197,8 @@ test("deleting a game asks first", async ({ page }) => {
 });
 
 test("the library works with the keyboard", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
+  await page.reload();
   await expect(card(page, "Hades")).toBeVisible();
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to content" })).toBeFocused();
@@ -208,14 +214,14 @@ test("the library works with the keyboard", async ({ page }) => {
 });
 
 test("importing starts from the library and nothing there wipes it", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   await expect(page.getByRole("button", { name: /clear profile/i })).toHaveCount(0);
   await page.getByRole("button", { name: "Import games" }).click();
   await expect(page.getByRole("dialog", { name: "Import Library" })).toBeVisible();
 });
 
 test.describe("on a phone", () => {
-  test.use({ viewport: { width: 390, height: 844 } });
+  test.use({ viewport: { width: 375, height: 812 } });
 
   for (const path of PAGES) {
     test(`${path} does not scroll sideways`, async ({ page }) => {

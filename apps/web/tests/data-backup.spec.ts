@@ -176,7 +176,7 @@ test("closing the save dialog is not an error and does not count as a backup", a
 
 test("the import wizard points a backup file to Settings", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Import Wizard" }).click();
+  await page.getByRole("button", { name: "Choose a file" }).click();
   await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
     name: "backup.json",
     mimeType: "application/json",
