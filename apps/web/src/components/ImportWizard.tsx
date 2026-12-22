@@ -206,6 +206,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setFileName(file.name);
       setRawRows(rows);
       setIsList(list);
+      setLeftOut(new Set());
       setFieldMap(guessFieldMap(rows));
       setChosenCurrency(undefined);
       setUsualCurrency(await getPriceCurrency());
@@ -485,8 +486,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         setError("Import produced no library rows.");
         return;
       }
+      // The same file gives its rows in the same order, but with new ids.
+      const wasLeftOut = (index: number) => leftOut.has(preview?.library[index]?.id ?? "");
+      setLeftOut(new Set(bundle.library.filter((_, index) => wasLeftOut(index)).map((item) => item.id)));
       setPreview(bundle);
-      setLeftOut(new Set());
       const identityById = new Map(bundle.identities.map((i) => [i.id, i] as const));
       const tasks: EnrichRow[] = bundle.library.map((item) => ({
         id: item.id,

@@ -92,7 +92,8 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
 
   for (const r of rows) {
     const raw = cell(r, map.title);
-    const title = extractTitle(raw);
+    // Only the app's own export has this column. Its titles are complete, "|" included.
+    const title = map.title === "title" && r.identityId ? raw : extractTitle(raw);
     if (!title) {
       skipped++;
       continue;

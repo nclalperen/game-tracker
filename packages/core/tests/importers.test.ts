@@ -48,6 +48,42 @@ describe("a plain list of links", () => {
     expect(list.identities[0].appid).toBe(405640);
   });
 
+  it.each([
+    ["a heading with a comma", "My Steam games, October 2025", ["My Steam games, October 2025"]],
+    ["two headings", "My Steam games\r\nOctober 2025", ["My Steam games", "October 2025"]],
+    ["a column name and a game without a link", "Title\r\nElden Ring", ["Elden Ring"]],
+  ])("reads every game in the example file below %s", (_name, opening, named) => {
+    const example = readFileSync(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8");
+    const list = read(`${opening}\r\n${example}`);
+    expect(list.titles).toEqual([...named, ...read(example).titles]);
+    expect(list.library).toHaveLength(734 + named.length);
+    expect(list.withoutLink).toEqual([...named, "Clair Obscur: Expedition 33"]);
+  });
+
+  it("reads a short list in which most titles hold a comma", () => {
+    const list = read(
+      [
+        "My games, 2025",
+        "Yes, Your Grace: https://store.steampowered.com/app/1115690",
+        "Warhammer 40,000: Mechanicus: https://store.steampowered.com/app/673880",
+        "Celeste",
+      ].join("\n"),
+    );
+    expect(list.titles).toEqual(["My games, 2025", "Yes, Your Grace", "Warhammer 40,000: Mechanicus", "Celeste"]);
+  });
+
+  it.each([
+    ["first", "Title,Price\nHades: https://a.example/1,5\n\"Yes, Your Grace: https://a.example/2\",6"],
+    ["last", "Price,Title\n5,Hades: https://a.example/1\n6,\"Yes, Your Grace: https://a.example/2\""],
+    ["last, after semicolons", "Price;Title\n5;Hades: https://a.example/1\n6;Yes, Your Grace: https://a.example/2"],
+  ])("keeps a table a table when every title cell holds a link and stands %s", (_name, text) => {
+    const { rows, isList } = parseCSVTable(text);
+    expect(isList).toBe(false);
+    const { identities, library } = rowsToEntities(rows, { title: "Title", price: "Price" });
+    expect(identities.map((identity) => identity.title)).toEqual(["Hades", "Yes, Your Grace"]);
+    expect(library.map((item) => item.price)).toEqual([5, 6]);
+  });
+
   it("names the lines without a link, wherever they stand", () => {
     const list = read("My shelf\r\nPapers, Please: https://store.steampowered.com/app/239030\r\n\r\nYes, Your Grace");
     expect(list.titles).toEqual(["My shelf", "Papers, Please", "Yes, Your Grace"]);
@@ -91,6 +127,12 @@ describe("rowsToEntities", () => {
     expect(result.identities.map((identity) => identity.title)).toEqual(["Hades", "Portal 2", "Celeste"]);
     expect(result.skipped).toBe(1);
     expect(result.withoutLink).toEqual([]);
+  });
+
+  it("keeps titles whole in the app's own export only", () => {
+    const row = { title: "Same | One", platform: "PC" };
+    expect(titles([{ ...row, identityId: "a" }], { title: "title" })).toEqual(["Same | One"]);
+    expect(titles([row], { title: "title" })).toEqual(["Same"]);
   });
 
   it("gives each price the currency from its own row, and never makes one up", () => {
