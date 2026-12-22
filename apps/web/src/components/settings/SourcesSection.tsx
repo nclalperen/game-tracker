@@ -3,8 +3,13 @@ import { Link } from "react-router-dom";
 import { db } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
-import { useKeyStatuses } from "@/state/apiKeys";
-import { useEnrichmentRunner } from "@/state/enrichmentRunner";
+import { getKeyStatuses, isMissingKeyError, MissingKeyError, useKeyStatuses } from "@/state/apiKeys";
+import {
+  fillMissingPrice,
+  isOpenCriticRefusal,
+  saveSteamPrice,
+  useEnrichmentRunner,
+} from "@/state/enrichmentRunner";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
@@ -60,16 +65,19 @@ async function updatePrices(onProgress: Progress): Promise<number> {
     if (!identity?.appid) continue;
     const result = await findSteamPrice(identity.appid, region);
     if (!result) continue;
-    await db.library.update(row.id, { price: result.price, currencyCode: result.currency });
+    await saveSteamPrice(identity.appid, result.price, result.currency);
+    await fillMissingPrice(row.id, result.price, result.currency);
     updated++;
   }
   return updated;
 }
 
 async function updateCriticScores(onProgress: Progress): Promise<number> {
+  if (!(await getKeyStatuses()).opencritic.set) throw new MissingKeyError("opencritic");
   const rows = await db.library.toArray();
   let updated = 0;
   let lastError: unknown = null;
+  let refused = false;
   for (const [index, row] of rows.entries()) {
     onProgress(index + 1, rows.length);
     try {
@@ -80,10 +88,16 @@ async function updateCriticScores(onProgress: Progress): Promise<number> {
       await db.library.update(row.id, { ocScore: score });
       updated++;
     } catch (error) {
+      if (isMissingKeyError(error)) throw new MissingKeyError("opencritic");
+      if (isOpenCriticRefusal(error)) {
+        refused = true;
+        break;
+      }
       console.error("OpenCritic update failed for", row.id, error);
       lastError = error;
     }
   }
+  if (refused) throw new Error("OpenCritic refused your key, so the update stopped. Check the key in Keys and data.");
   if (lastError && !updated) throw new Error("OpenCritic could not be reached. Check your key and connection.");
   return updated;
 }
@@ -191,6 +205,12 @@ function UpdateAllCard({ openCritic }: { openCritic: boolean }) {
           Update critic scores
         </button>
       </div>
+      {!hltb ? (
+        <p className="text-sm text-zinc-600">
+          To update play times, switch on HowLongToBeat above, under Where game info comes from.
+        </p>
+      ) : null}
+      <p className="text-sm text-zinc-600">Prices you entered stay as they are. Only games without one get the Steam price.</p>
       {!isTauri ? <p className="text-sm text-zinc-600">Prices and critic scores need the desktop app.</p> : null}
       <StatusLine status={busy && progress ? { tone: "busy", text: progress } : status} />
     </SettingsCard>
