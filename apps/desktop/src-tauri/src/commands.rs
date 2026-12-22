@@ -5,7 +5,7 @@ use deunicode::deunicode;
 
 use strsim::jaro_winkler;
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize};
 
 use serde_json::{json, Map, Value};
 use zip::write::FileOptions;
@@ -168,28 +168,13 @@ pub async fn ollama_status() -> OllamaStatus {
   ollama::status(OLLAMA_URL).await
 }
 
-const HLTB_CACHE_FILE: &str = "hltb_cache.json";
 const OPENCRITIC_CACHE_FILE: &str = "opencritic_cache.json";
-const HLTB_CACHE_TTL_SECS: i64 = 30 * 24 * 60 * 60;
-const HLTB_NEGATIVE_TTL_SECS: i64 = 24 * 60 * 60; // 24h for not-found
 const OPENCRITIC_CACHE_TTL_SECS: i64 = 7 * 24 * 60 * 60;
 const OPENCRITIC_MAX_RETRIES: usize = 5;
 const OPENCRITIC_BACKOFF_FALLBACK_MS: u64 = 700;
 const OPENCRITIC_NEGATIVE_TTL_SECS: i64 = 24 * 60 * 60; // 24h for not-found
 const DEFAULT_STEAM_REGION: &str = "us";
-const USER_AGENT: &str = "GameTracker/1.0 (+https://tracker.local)";
-
-#[derive(Serialize)]
-pub struct HLTBMeta {
-  pub main_median_hours: Option<f32>,
-  pub source: String,
-}
-
-#[derive(Serialize, Deserialize, Clone)]
-struct HltbCacheEntry {
-  value: Option<f32>,
-  ts: i64,
-}
+pub(crate) const USER_AGENT: &str = "GameTracker/1.0 (+https://tracker.local)";
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Cached {
@@ -232,14 +217,14 @@ where
   tauri::async_runtime::spawn_blocking(work).await.map_err(|e| e.to_string())?
 }
 
-fn now_unix() -> i64 {
+pub(crate) fn now_unix() -> i64 {
   SystemTime::now()
     .duration_since(UNIX_EPOCH)
     .unwrap_or_default()
     .as_secs() as i64
 }
 
-fn is_expired(ts: i64, ttl: i64) -> bool {
+pub(crate) fn is_expired(ts: i64, ttl: i64) -> bool {
   now_unix().saturating_sub(ts) > ttl
 }
 
@@ -250,7 +235,7 @@ fn data_root() -> PathBuf {
   dir
 }
 
-fn cache_path(name: &str) -> PathBuf {
+pub(crate) fn cache_path(name: &str) -> PathBuf {
   let mut path = data_root();
   path.push(name);
   path
@@ -258,31 +243,6 @@ fn cache_path(name: &str) -> PathBuf {
 
 fn data_file(name: &str) -> PathBuf {
   cache_path(name)
-}
-
-fn read_cache_map<T>(name: &str) -> HashMap<String, T>
-where
-  T: DeserializeOwned,
-{
-  let path = cache_path(name);
-  if let Ok(bytes) = fs::read(path) {
-    serde_json::from_slice::<HashMap<String, T>>(&bytes).unwrap_or_default()
-  } else {
-    HashMap::new()
-  }
-}
-
-fn write_cache_map<T>(name: &str, map: &HashMap<String, T>)
-where
-  T: Serialize,
-{
-  let path = cache_path(name);
-  if let Some(parent) = path.parent() {
-    let _ = fs::create_dir_all(parent);
-  }
-  if let Ok(json) = serde_json::to_vec_pretty(map) {
-    let _ = fs::write(path, json);
-  }
 }
 
 fn read_cache(path: &Path) -> HashMap<String, Cached> {
@@ -302,7 +262,7 @@ fn write_cache(path: &Path, map: &HashMap<String, Cached>) {
   }
 }
 
-fn normalize_key(title: &str) -> String {
+pub(crate) fn normalize_key(title: &str) -> String {
   let s = normalize_title(title);
   s.to_lowercase()
 }
@@ -376,206 +336,6 @@ fn fallback_backoff() -> Duration {
     .subsec_millis() as u64;
   let jitter = millis % 300;
   Duration::from_millis(OPENCRITIC_BACKOFF_FALLBACK_MS + jitter)
-}
-
-fn clear_cache_file(name: &str) -> Result<(), String> {
-  let path = cache_path(name);
-  if path.exists() {
-    fs::remove_file(path).map_err(|e| e.to_string())?;
-  }
-  Ok(())
-}
-
-async fn hltb_try_api(client: &reqwest::Client, title: &str) -> Result<Option<f32>, String> {
-  let terms: Vec<&str> = title.split_whitespace().collect();
-  let payload = serde_json::json!({
-    "searchType": 1,
-    "searchTerms": terms,
-    "searchPage": 1,
-    "size": 5,
-    "searchOptions": {
-      "games": {
-        "userId": 0,
-        "platform": "",
-        "sortCategory": "popular",
-        "rangeCategory": "main",
-        "rangeTime": "0",
-        "gameplay": "",
-        "modifier": ""
-      },
-      "users": { "sortCategory": "postcount" },
-      "filter": { "sort": 0 }
-    }
-  });
-
-  let mut token: Option<String> = None;
-  for attempt in 0..2 {
-    let mut request = client
-      .post("https://howlongtobeat.com/api/search")
-      .header("origin", "https://howlongtobeat.com")
-      .header("referer", "https://howlongtobeat.com/")
-      .header("content-type", "application/json")
-      .json(&payload);
-    if let Some(t) = token.as_deref() {
-      request = request.header("x-csrf-token", t);
-    }
-
-    let res = request.send().await.map_err(|e| e.to_string())?;
-    if res.status() == StatusCode::FORBIDDEN && attempt == 0 {
-      token = fetch_hltb_csrf(client).await?;
-      if token.is_none() {
-        return Ok(None);
-      }
-      continue;
-    }
-
-    if !res.status().is_success() {
-      return Err(format!("HLTB HTTP {}", res.status()));
-    }
-
-    #[derive(Deserialize)]
-    struct Item {
-      #[serde(rename = "gameplayMain")]
-      gameplay_main: Option<f32>,
-    }
-    #[derive(Deserialize)]
-    struct ApiResp {
-      data: Vec<Item>,
-    }
-
-    let body: ApiResp = res.json().await.map_err(|e| e.to_string())?;
-    return Ok(body.data.get(0).and_then(|i| i.gameplay_main));
-  }
-
-  Ok(None)
-}
-
-async fn fetch_hltb_csrf(client: &reqwest::Client) -> Result<Option<String>, String> {
-  let res = client
-    .get("https://howlongtobeat.com/")
-    .header("user-agent", USER_AGENT)
-    .send()
-    .await
-    .map_err(|e| e.to_string())?;
-
-  if !res.status().is_success() {
-    return Err(format!("HLTB bootstrap HTTP {}", res.status()));
-  }
-
-  let text = res.text().await.map_err(|e| e.to_string())?;
-  Ok(csrf_regex().captures(&text).map(|caps| caps[1].to_string()))
-}
-
-async fn hltb_try_html(client: &reqwest::Client, title: &str) -> Result<Option<f32>, String> {
-  let q = urlencoding::encode(title);
-  let url = format!("https://howlongtobeat.com/?q={}", q);
-  let res = client
-    .get(url)
-    .header("user-agent", USER_AGENT)
-    .send()
-    .await
-    .map_err(|e| e.to_string())?;
-
-  if !res.status().is_success() {
-    return Err(format!("HLTB HTML HTTP {}", res.status()));
-  }
-
-  let text = res.text().await.map_err(|e| e.to_string())?;
-
-  Ok(main_hours_from_html(&text))
-}
-
-fn main_hours_from_html(html: &str) -> Option<f32> {
-  [html_main_regex(), html_alt_regex()]
-    .into_iter()
-    .find_map(|re| re.captures(html)?.get(1)?.as_str().parse::<f32>().ok())
-}
-
-fn csrf_regex() -> &'static Regex {
-  static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| Regex::new(r#"csrfToken":"([^"]+)""#).unwrap())
-}
-
-fn html_main_regex() -> &'static Regex {
-  static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| Regex::new(r#""gameplayMain"\s*:\s*([0-9]+(?:\.[0-9]+)?)"#).unwrap())
-}
-
-fn html_alt_regex() -> &'static Regex {
-  static RE: OnceLock<Regex> = OnceLock::new();
-  RE.get_or_init(|| {
-    Regex::new(
-      r"(?i)Main\s+Story</div>\s*<span[^>]*>\s*([0-9]+(?:\.[0-9]+)?)",
-    )
-    .unwrap()
-  })
-}
-
-#[tauri::command]
-pub async fn hltb_search(title: String) -> Result<HLTBMeta, String> {
-  let trimmed = title.trim();
-  if trimmed.is_empty() {
-    return Ok(HLTBMeta {
-      main_median_hours: None,
-      source: "hltb".into(),
-    });
-  }
-
-  let key = normalize_key(trimmed);
-  let mut cache = read_cache_map::<HltbCacheEntry>(HLTB_CACHE_FILE);
-  if let Some(entry) = cache.get(&key) {
-    let ttl = if entry.value.is_some() { HLTB_CACHE_TTL_SECS } else { HLTB_NEGATIVE_TTL_SECS };
-    if !is_expired(entry.ts, ttl) {
-      return Ok(HLTBMeta {
-        main_median_hours: entry.value,
-        source: "hltb-cache".into(),
-      });
-    }
-  }
-
-  let client = reqwest::Client::builder()
-    .cookie_store(true)
-    .user_agent(USER_AGENT)
-    .build()
-    .map_err(|e| e.to_string())?;
-
-  match hltb_try_api(&client, trimmed).await {
-    Ok(Some(main)) => {
-      cache.insert(
-        key.clone(),
-        HltbCacheEntry {
-          value: Some(main),
-          ts: now_unix(),
-        },
-      );
-      write_cache_map(HLTB_CACHE_FILE, &cache);
-      return Ok(HLTBMeta {
-        main_median_hours: Some(main),
-        source: "hltb".into(),
-      });
-    }
-    Ok(None) | Err(_) => {}
-  }
-
-  let fallback = hltb_try_html(&client, trimmed).await?;
-  cache.insert(
-    key,
-    HltbCacheEntry {
-      value: fallback,
-      ts: now_unix(),
-    },
-  );
-  write_cache_map(HLTB_CACHE_FILE, &cache);
-
-  Ok(HLTBMeta {
-    main_median_hours: fallback,
-    source: "html".into(),
-  })
-}
-
-#[tauri::command]
-pub fn hltb_clear_cache() -> Result<(), String> {
-  clear_cache_file(HLTB_CACHE_FILE)
 }
 
 #[tauri::command]
@@ -942,20 +702,6 @@ mod tests {
     ] {
       assert_eq!(normalize_title(input), expected, "input {input:?}");
     }
-  }
-
-  #[test]
-  fn reads_main_story_hours_from_either_page_layout() {
-    assert_eq!(main_hours_from_html(r#"{"gameplayMain": 12.5,"x":1}"#), Some(12.5));
-    assert_eq!(main_hours_from_html(r#"{"gameplayMain":8}"#), Some(8.0));
-    assert_eq!(main_hours_from_html("<div>Main  Story</div>\n <span class=\"t\"> 21.5 Hours</span>"), Some(21.5));
-    assert_eq!(main_hours_from_html("<html>no times here</html>"), None);
-  }
-
-  #[test]
-  fn reads_the_csrf_token() {
-    let token = csrf_regex().captures(r#"{"csrfToken":"abc-123","a":1}"#).map(|c| c[1].to_string());
-    assert_eq!(token.as_deref(), Some("abc-123"));
   }
 
   #[test]

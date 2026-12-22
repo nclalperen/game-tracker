@@ -21,6 +21,11 @@ impl CommandError {
     CommandError::Coded { code, provider: None, message: message.into() }
   }
 
+  /// The provider does not want to answer this app. Asking again is pointless.
+  pub fn source_refused(provider: &'static str, message: &str) -> Self {
+    CommandError::Coded { code: "source_refused", provider: Some(provider), message: message.into() }
+  }
+
   pub fn missing_key(provider: Provider) -> Self {
     let (provider, label) = match provider {
       Provider::Rawg => (provider.name(), "RAWG"),
