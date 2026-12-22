@@ -31,6 +31,7 @@ import {
 import {
   normalizeCurrencyCode,
   parseAmount,
+  readPriceCurrency,
   rowsToEntities,
   type FieldMap,
   type IncomingRow,
@@ -78,6 +79,8 @@ type PreviewBundle = {
   library: LibraryItem[];
   /** Rows of the file that held no game. */
   skipped?: number;
+  /** Library rows from the lines of a plain list that had no link. */
+  withoutLink?: string[];
 };
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -85,8 +88,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [fileName, setFileName] = useState<string>("");
   const [rawRows, setRawRows] = useState<IncomingRow[]>([]);
   const [fieldMap, setFieldMap] = useState<FieldMap>({});
-  const [priceCurrency, setPriceCurrency] = useState<string | null>(null);
+  const [isList, setIsList] = useState(false);
+  const [usualCurrency, setUsualCurrency] = useState<string | null>(null);
+  /** Undefined until the user picks one. */
+  const [chosenCurrency, setChosenCurrency] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
+  const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
@@ -108,6 +115,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     return Array.from(keys);
   }, [rawRows]);
+
+  // Once a file names currencies, a price without one is an exception: ask, don't assume.
+  const namesCurrencies = useMemo(
+    () => Boolean(fieldMap.currencyCode) || rawRows.some((row) => hasMarkedPrice(row, fieldMap)),
+    [fieldMap, rawRows],
+  );
+  const priceCurrency = chosenCurrency !== undefined ? chosenCurrency : namesCurrencies ? null : usualCurrency;
 
   useEffect(() => {
     if (!open) {
@@ -171,6 +185,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     try {
       const text = await file.text();
       let rows: IncomingRow[];
+      let list = false;
       if (file.name.endsWith(".json")) {
         const parsed = JSON.parse(text);
         if (isBackupContent(parsed)) {
@@ -183,16 +198,18 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       } else {
         const parsed = await parseCsvWithWorker(text);
         rows = parsed.rows as IncomingRow[];
+        list = parsed.isList;
       }
       if (!rows.length) {
         throw new Error("No rows detected in file.");
       }
       setFileName(file.name);
       setRawRows(rows);
-      const guessed = guessFieldMap(rows);
-      setFieldMap(guessed);
-      // With a currency column, a price that lacks one is an exception: ask, don't assume.
-      setPriceCurrency(guessed.currencyCode ? null : await getPriceCurrency());
+      setIsList(list);
+      setLeftOut(new Set());
+      setFieldMap(guessFieldMap(rows));
+      setChosenCurrency(undefined);
+      setUsualCurrency(await getPriceCurrency());
       setStep("map");
       setError(null);
     } catch (err: any) {
@@ -459,7 +476,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       return;
     }
     try {
-      const bundle = rowsToEntities(rawRows, fieldMap);
+      const bundle = rowsToEntities(rawRows, fieldMap, isList);
       if (priceCurrency) {
         for (const item of bundle.library) {
           if (item.price != null) item.currencyCode ??= priceCurrency;
@@ -469,6 +486,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         setError("Import produced no library rows.");
         return;
       }
+      // The same file gives its rows in the same order, but with new ids.
+      const wasLeftOut = (index: number) => leftOut.has(preview?.library[index]?.id ?? "");
+      setLeftOut(new Set(bundle.library.filter((_, index) => wasLeftOut(index)).map((item) => item.id)));
       setPreview(bundle);
       const identityById = new Map(bundle.identities.map((i) => [i.id, i] as const));
       const tasks: EnrichRow[] = bundle.library.map((item) => ({
@@ -489,15 +509,15 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     if (!preview) return;
     setImporting(true);
     setError(null);
+    const library = preview.library.filter((item) => !leftOut.has(item.id));
+    const used = new Set(library.map((item) => item.identityId));
+    const identities = preview.identities.filter((identity) => used.has(identity.id));
     try {
       await db.transaction("rw", db.identities, db.library, async () => {
-        if (preview.identities.length) {
-          await db.identities.bulkPut(preview.identities);
-        }
-        if (preview.library.length) {
-          await db.library.bulkPut(preview.library);
-        }
+        await db.identities.bulkPut(identities);
+        await db.library.bulkPut(library);
       });
+      setPendingEnrichRows((rows) => rows.filter((row) => !leftOut.has(row.id)));
       if (onImported) {
         await onImported();
       }
@@ -568,8 +588,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             fieldMap={fieldMap}
             onChange={setFieldMap}
             hasPricesWithoutCurrency={rawRows.some((row) => isPriceWithoutCurrency(row, fieldMap))}
+            namesCurrencies={namesCurrencies}
             priceCurrency={priceCurrency}
-            onPriceCurrencyChange={setPriceCurrency}
+            onPriceCurrencyChange={setChosenCurrency}
             onBack={() => setStep("source")}
             onNext={buildPreview}
           />
@@ -578,6 +599,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "review" && preview && (
           <ReviewStep
             preview={preview}
+            leftOut={leftOut}
+            onLeftOutChange={setLeftOut}
             onBack={() => setStep("map")}
             onImport={handleImport}
             importing={importing}
@@ -732,6 +755,7 @@ function MapStep({
   fieldMap,
   onChange,
   hasPricesWithoutCurrency,
+  namesCurrencies,
   priceCurrency,
   onPriceCurrencyChange,
   onBack,
@@ -741,6 +765,7 @@ function MapStep({
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
   hasPricesWithoutCurrency: boolean;
+  namesCurrencies: boolean;
   priceCurrency: string | null;
   onPriceCurrencyChange: (code: string | null) => void;
   onBack: () => void;
@@ -808,7 +833,7 @@ function MapStep({
       {hasPricesWithoutCurrency ? (
         <div className="space-y-1 border-t border-zinc-200 pt-4">
           <CurrencySelect
-            label={fieldMap.currencyCode ? "Prices with no currency of their own are in" : "Prices in this file are in"}
+            label={namesCurrencies ? "Prices with no currency of their own are in" : "Prices in this file are in"}
             value={priceCurrency}
             placeholder="Not sure"
             onChange={onPriceCurrencyChange}
@@ -833,6 +858,8 @@ function MapStep({
 
 function ReviewStep({
   preview,
+  leftOut,
+  onLeftOutChange,
   onBack,
   onImport,
   importing,
@@ -840,23 +867,51 @@ function ReviewStep({
   onAutoStartChange,
 }: {
   preview: PreviewBundle;
+  /** Ids of the library rows that will not be imported. */
+  leftOut: ReadonlySet<string>;
+  onLeftOutChange: (ids: ReadonlySet<string>) => void;
   onBack: () => void;
   onImport: () => void;
   importing: boolean;
   autoStart: boolean;
   onAutoStartChange: (value: boolean) => void;
 }) {
-  const topRows = preview.library.slice(0, 6);
+  const library = preview.library.filter((item) => !leftOut.has(item.id));
+  const topRows = library.slice(0, 6);
   const identityById = new Map(preview.identities.map((i) => [i.id, i] as const));
+  const withoutLink = new Set(preview.withoutLink);
+  const unsure = preview.library.filter((item) => withoutLink.has(item.id));
+
+  const toggle = (id: string) => {
+    const next = new Set(leftOut);
+    if (!next.delete(id)) next.add(id);
+    onLeftOutChange(next);
+  };
 
   return (
     <div className="space-y-4">
       <p className="text-sm text-zinc-600">
-        {preview.identities.length} identities and {preview.library.length} library rows detected.
+        {new Set(library.map((item) => item.identityId)).size} identities and {library.length} library rows detected.
         {preview.skipped
           ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
           : ""}
       </p>
+
+      {unsure.length ? (
+        <fieldset className="space-y-1 text-sm">
+          <legend className="text-zinc-600">
+            {unsure.length === 1 ? "This line has" : `These ${unsure.length} lines have`} no link. Untick what is not a game.
+          </legend>
+          <div className="max-h-40 space-y-1 overflow-auto">
+            {unsure.map((item) => (
+              <label key={item.id} className="flex items-center gap-2">
+                <input type="checkbox" checked={!leftOut.has(item.id)} onChange={() => toggle(item.id)} />
+                {identityById.get(item.identityId)?.title}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      ) : null}
 
       <div className="max-h-64 overflow-auto rounded-md border border-zinc-200">
         <table className="table">
@@ -880,10 +935,10 @@ function ReviewStep({
                 </tr>
               );
             })}
-            {preview.library.length > topRows.length && (
+            {library.length > topRows.length && (
               <tr>
                 <td colSpan={4} className="text-xs text-zinc-500">
-                  Showing first {topRows.length} rows of {preview.library.length}.
+                  Showing first {topRows.length} rows of {library.length}.
                 </td>
               </tr>
             )}
@@ -904,7 +959,7 @@ function ReviewStep({
         <button type="button" className="btn-ghost" onClick={onBack} disabled={importing}>
           Back
         </button>
-        <button type="button" className="btn" onClick={onImport} disabled={importing}>
+        <button type="button" className="btn" onClick={onImport} disabled={importing || !library.length}>
           {importing ? "Importing..." : "Import rows"}
         </button>
       </div>
@@ -1182,7 +1237,13 @@ function statusLabel(status: EnrichStatus) {
 
 function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
   if (!map.price || parseAmount(row[map.price]) == null) return false;
-  return !map.currencyCode || !normalizeCurrencyCode(row[map.currencyCode]);
+  return !readPriceCurrency(row, map);
+}
+
+/** True for "$5" or "20 TL", false for a bare number. */
+function hasMarkedPrice(row: IncomingRow, map: FieldMap): boolean {
+  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  return /[\p{L}\p{Sc}]/u.test(String(row[map.price]));
 }
 
 function guessFieldMap(rows: IncomingRow[]): FieldMap {
@@ -1206,7 +1267,8 @@ function guessFieldMap(rows: IncomingRow[]): FieldMap {
     // Leaves out "last played", and columns in minutes, which would be read as hours.
     playedHours: find(/^(?!.*(last|min|week)).*(hours.*play|play.*hours|play ?time|^hours?$)/),
     acquiredAt: find(/acquired/, /added/, /date/),
-    ocScore: find(/opencritic/, /critic/, /score/),
+    // Other scores, such as Metacritic's, are not OpenCritic's.
+    ocScore: find(/open ?critic/, /^oc[ _]?score/),
     ttbMedianMainH: find(/ttb/, /howlong/, /main/),
     services: find(/service/, /subscription/, /tag/),
   };
