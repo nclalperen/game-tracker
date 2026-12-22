@@ -84,16 +84,32 @@ async function fetchJson<T>(
   return json;
 }
 
+/**
+ * RAWG's 401 has no CORS header, so the page sees a refusal as a failed request, just like being
+ * offline. It is a refusal when the same request does get an answer and RAWG's start page, which
+ * needs no key and can be read, says that RAWG is working.
+ */
+async function answersButHidesIt(url: string): Promise<boolean> {
+  try {
+    const [, start] = await Promise.all([
+      fetch(url, { cache: "no-store", mode: "no-cors" }),
+      fetch(`${BASE_URL}/`, { cache: "no-store" }),
+    ]);
+    return start.ok;
+  } catch {
+    return false;
+  }
+}
+
 /** Ask RAWG whether it accepts a key. "unknown" means RAWG could not be reached. */
 export async function checkRawgKey(key: string): Promise<"accepted" | "rejected" | "unknown"> {
+  const url = `${BASE_URL}/games?${new URLSearchParams({ page_size: "1", key })}`;
   try {
-    const resp = await fetch(`${BASE_URL}/games?${new URLSearchParams({ page_size: "1", key })}`, {
-      cache: "no-store",
-    });
+    const resp = await fetch(url, { cache: "no-store" });
     if (resp.ok) return "accepted";
     return resp.status === 401 ? "rejected" : "unknown";
   } catch {
-    return "unknown";
+    return (await answersButHidesIt(url)) ? "rejected" : "unknown";
   }
 }
 

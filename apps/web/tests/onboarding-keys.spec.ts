@@ -1,17 +1,26 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { dumpStores } from "./data-helpers";
 
 const GOOD_KEY = "0123456789abcdef4f2a";
 
-/** Stand in for RAWG: accept one key, refuse the rest, and record what was asked. */
+/** RAWG's refusal has no CORS header, so the page can't read it. Playwright adds one unless we name another site. */
+const refusal = {
+  status: 401,
+  headers: { "access-control-allow-origin": "https://rawg.io" },
+  json: { error: "The API key is not found" },
+};
+
+/** Stand in for RAWG: accept one key, refuse the rest, and record what was asked. Its start page needs no key. */
 async function mockRawg(page: Page): Promise<string[]> {
   const keys: string[] = [];
   await page.route("https://api.rawg.io/**", (route) => {
-    const key = new URL(route.request().url()).searchParams.get("key") ?? "";
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api/") return route.fulfill({ json: {} });
+    const key = url.searchParams.get("key") ?? "";
     keys.push(key);
     return key === GOOD_KEY
       ? route.fulfill({ json: { results: [{ id: 1, slug: "one", name: "Found Game" }] } })
-      : route.fulfill({ status: 401, json: { error: "Invalid key" } });
+      : route.fulfill(refusal);
   });
   return keys;
 }
@@ -78,13 +87,77 @@ test("game details open without a key, ask for it, and go on once it is saved", 
   await expect(game.getByLabel("RAWG key", { exact: true })).toHaveCount(0);
 });
 
-test("a key RAWG refuses is not saved", async ({ page }) => {
+const WRONG_KEY = "wrong-key-wrong-key";
+
+/** The form is still there, says the key was refused, and nothing was stored. */
+async function expectRefused(page: Page, form: Locator) {
+  await expect(form.getByRole("alert")).toContainText("RAWG didn't accept this key, so it was not saved.");
+  await expect(form.getByLabel("RAWG key", { exact: true })).toHaveValue(WRONG_KEY);
+  expect((await dumpStores(page)).apiKeys).toEqual([]);
+  expect(await page.evaluate(() => sessionStorage.getItem("gt.key.rawg"))).toBeNull();
+}
+
+test("the stand-in for RAWG refuses like RAWG does: the page can't read it", async ({ page }) => {
   await mockRawg(page);
   await page.goto("/settings#keys");
-  await addRawgKey(page, "wrong-key-wrong-key");
-  await expect(page.getByRole("alert")).toContainText("was not saved");
-  expect((await dumpStores(page)).apiKeys).toEqual([]);
+  const failure = await page.evaluate(() =>
+    fetch("https://api.rawg.io/api/games?key=wrong").then(
+      (answer) => String(answer.status),
+      (error: Error) => error.name,
+    ),
+  );
+  expect(failure).toBe("TypeError");
 });
+
+test("a key RAWG refuses is not saved in Settings", async ({ page }) => {
+  await mockRawg(page);
+  await page.goto("/settings#keys");
+  await addRawgKey(page, WRONG_KEY);
+  await expectRefused(page, rawgRow(page));
+});
+
+test("a key RAWG refuses is not saved in Explore", async ({ page }) => {
+  await mockRawg(page);
+  await page.goto("/explore");
+  const form = page.getByRole("region", { name: "Add a RAWG key" });
+  await form.getByLabel("RAWG key", { exact: true }).fill(WRONG_KEY);
+  await form.getByRole("button", { name: "Save and test" }).click();
+  await expectRefused(page, form);
+});
+
+test("a key RAWG refuses is not saved in the game details", async ({ page }) => {
+  await mockRawg(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "Look around with sample games" }).click();
+  await page.getByRole("button", { name: "Hades", exact: true }).click();
+  const form = page.getByRole("region", { name: "Add a RAWG key" });
+  await form.getByLabel("RAWG key", { exact: true }).fill(WRONG_KEY);
+  await form.getByRole("button", { name: "Save and test" }).click();
+  await expectRefused(page, form);
+});
+
+test("on desktop, a key RAWG refuses never reaches the Credential Manager", async ({ page }) => {
+  await mockRawg(page);
+  await mockDesktop(page);
+  await page.goto("/settings#keys");
+  await addRawgKey(page, WRONG_KEY);
+  await expectRefused(page, rawgRow(page));
+  expect(await callsTo(page, "secrets_set")).toEqual([]);
+});
+
+for (const [when, answer] of [
+  ["RAWG can't be reached", null],
+  ["RAWG is broken", 503],
+] as const) {
+  test(`when ${when}, a key is not called wrong`, async ({ page }) => {
+    await page.route("https://api.rawg.io/**", (route) =>
+      answer ? route.fulfill({ ...refusal, status: answer }) : route.abort("internetdisconnected"),
+    );
+    await page.goto("/settings#keys");
+    await addRawgKey(page, GOOD_KEY);
+    await expect(rawgRow(page)).toContainText("could not be checked with RAWG just now");
+  });
+}
 
 test("a key to forget never reaches the database, and is gone in a new tab", async ({ page, context }) => {
   await mockRawg(page);
