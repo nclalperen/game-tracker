@@ -240,6 +240,7 @@ export type SteamAppRow = {
 export type SteamPriceRow = {
   appid: number;
   currency: string;
+  /** Hundredths, as Steam counts them: 499 is 4.99. */
   initial: number;
   final: number;
   discountPercent: number;
@@ -762,6 +763,30 @@ class GTDb extends Dexie {
 }
 
 export const db = new GTDb();
+
+const STEAM_PRICES_IN_CENTS_KEY = "steamPrices.inCents";
+
+/**
+ * Older versions saved some Steam prices in cents and others in whole units, and the rows look
+ * alike. They can be fetched again, so all of them go, once, before the app reads any. The marker
+ * sits in `settings`, so a backup from an older version brings its rows back without it.
+ */
+db.on(
+  "ready",
+  async () => {
+    try {
+      await db.transaction("rw", db.settings, db.steamPrices, async () => {
+        if (await db.settings.get(STEAM_PRICES_IN_CENTS_KEY)) return;
+        await db.steamPrices.clear();
+        await db.settings.put({ key: STEAM_PRICES_IN_CENTS_KEY, value: true });
+      });
+    } catch (error) {
+      // The rest of the data must still open. The next start tries again.
+      console.error("Could not clear old Steam prices", error);
+    }
+  },
+  true,
+);
 
 const PERF_LOG_THRESHOLD_MS = 20;
 let perfLogEnabled = false;

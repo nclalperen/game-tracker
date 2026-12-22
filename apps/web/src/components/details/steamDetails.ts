@@ -215,11 +215,9 @@ function toSteamPriceSummary(row: SteamPriceRow | undefined): SteamPriceSummary 
   if (!Number.isFinite(final)) {
     return null;
   }
-  // Steam counts in cents, always whole. The look-up after an import saves "4.99" instead of 499.
-  const amount = Number.isInteger(final) ? final / 100 : final;
   const currency = (row.currency ?? "").toUpperCase();
   return {
-    amount,
+    amount: final / 100,
     currency,
     discountPercent: Number.isFinite(row.discountPercent) ? row.discountPercent : null,
     lastFetchedISO: row.lastFetchedISO,
