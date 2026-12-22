@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { dumpStores } from "./data-helpers";
 
 const FILE = "Title,Status,Price,Currency\nTunic,Beaten,20,EUR\nFez,Playing,3,EUR\n";
@@ -234,3 +234,163 @@ test("a file that is still being read when Steam is asked for does not replace t
   await letGo(page, "file");
   await importShown(page, STEAM_ROWS);
 });
+
+/** Makes Steam fail with a message, or answer without games. */
+const spoilSteam = (page: Page, how: "fails" | "has no games") =>
+  page.evaluate((how) => {
+    const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string) => Promise<unknown> } })
+      .__TAURI_INTERNALS__;
+    const { invoke } = tauri;
+    tauri.invoke = async (command) => {
+      const answer = await invoke(command);
+      if (command !== "steam_get_owned_games") return answer;
+      if (how === "fails") throw "HTTP status 403";
+      return [];
+    };
+  }, how);
+
+const STEAM_ERRORS = {
+  fails: "Steam refused the request. Check your Steam key in Settings, and that your profile is public.",
+  "has no games": "Steam did not return any owned games (library may be private).",
+};
+
+for (const how of ["fails", "has no games"] as const) {
+  for (const first of ["Steam", "the file"] as const) {
+    test(`a file that is still being read goes on when Steam ${how}, ${first} being ready first`, async ({ page }) => {
+      await openWizard(page);
+      await spoilSteam(page, how);
+      await hold(page, "steam");
+      await hold(page, "file");
+      await pickFile(page, FILE);
+      await fetchSteam(page);
+      await expect(button(page, "Fetching...")).toBeVisible();
+      if (first === "Steam") {
+        await letGo(page, "steam");
+        await expect(page.getByRole("alert")).toHaveText(STEAM_ERRORS[how]);
+        await letGo(page, "file");
+      } else {
+        await letGo(page, "file");
+        await page.waitForTimeout(500);
+        await expect(step(page, "Select source")).toBeVisible();
+        await letGo(page, "steam");
+      }
+      await expect(step(page, "Map columns")).toBeVisible();
+      await expect(page.getByRole("alert")).toHaveText(STEAM_ERRORS[how]);
+      await button(page, "Continue").click();
+      await importShown(page, FILE_ROWS);
+    });
+  }
+}
+
+test("a file that was read before Steam answers with games does not replace them", async ({ page }) => {
+  await openWizard(page);
+  await hold(page, "steam");
+  await hold(page, "file");
+  await pickFile(page, FILE);
+  await fetchSteam(page);
+  await letGo(page, "file");
+  await page.waitForTimeout(500);
+  await letGo(page, "steam");
+  await importShown(page, STEAM_ROWS);
+});
+
+test("a file that cannot be read says so next to the error of Steam", async ({ page }) => {
+  await openWizard(page);
+  await spoilSteam(page, "fails");
+  await hold(page, "file");
+  await pickFile(page, "");
+  await fetchSteam(page);
+  await expect(page.getByRole("alert")).toHaveText(STEAM_ERRORS.fails);
+  await letGo(page, "file");
+  await expect(page.getByRole("alert")).toHaveText(`${STEAM_ERRORS.fails} No rows detected in file.`);
+});
+
+test("the message about a file that cannot be read is gone in the review of the Steam games", async ({ page }) => {
+  await openWizard(page);
+  await hold(page, "steam");
+  await fetchSteam(page);
+  await pickFile(page, "");
+  await expect(page.getByRole("alert")).toHaveText("No rows detected in file.");
+  await letGo(page, "steam");
+  await expect(page.getByText("2 games are new.")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+/** Where everything stands that can be pressed or read as a row. */
+const places = (page: Page) =>
+  page.locator("dialog[open]").evaluate((dialog) =>
+    [...dialog.querySelectorAll("button, input, select, label, tbody tr")].map((el) => {
+      const { right, top, height } = el.getBoundingClientRect();
+      return [el.tagName, el.textContent?.replace("Fetching...", "Import from Steam"), right, top, height];
+    }),
+  );
+
+const LIST = "Hollow Knight: https://store.steampowered.com/app/367520\nInside\nLimbo\nBraid\nGris\nAbzu\nshopping list\n";
+
+for (const [width, height] of [
+  [1280, 900],
+  [375, 667],
+]) {
+  /** Aims the mouse, lets Steam answer, and presses once the message is there. */
+  const pressAfterMessage = async (page: Page, target: Locator) => {
+    await target.scrollIntoViewIfNeeded();
+    const box = (await target.boundingBox())!;
+    const before = await places(page);
+    await letGo(page, "steam");
+    await expect(notLoaded(page)).toHaveText(NOT_LOADED);
+    expect(await places(page)).toEqual(before);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  };
+
+  test.describe(`at ${width} px, the message about the Steam games moves nothing`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("while the file is read", async ({ page }) => {
+      await openWizard(page);
+      await hold(page, "steam");
+      await hold(page, "file");
+      await fetchSteam(page);
+      await pickFile(page, FILE);
+      await expect(button(page, "Fetching...")).toBeVisible();
+      const chooser = page.waitForEvent("filechooser");
+      await pressAfterMessage(page, page.getByText("Select a file"));
+      await chooser;
+    });
+
+    test("under a press on Continue", async ({ page }) => {
+      await chooseFileWhileFetching(page);
+      await pressAfterMessage(page, button(page, "Continue"));
+      await importShown(page, FILE_ROWS);
+    });
+
+    test("under a press on Import rows", async ({ page }) => {
+      await chooseFileWhileFetching(page);
+      await button(page, "Continue").click();
+      await expect(page.getByText("2 games are new.")).toBeVisible();
+      await page.getByLabel("Start desktop enrichment after import").uncheck();
+      await pressAfterMessage(page, button(page, "Import rows"));
+      await expect(page.getByText("2 newly imported rows are ready for enrichment.")).toBeVisible();
+    });
+
+    test("under a press on a line of a list", async ({ page }) => {
+      await chooseFileWhileFetching(page, LIST);
+      await button(page, "Continue").click();
+      await pressAfterMessage(page, page.getByRole("checkbox", { name: "shopping list" }));
+      await expect(page.getByRole("checkbox", { name: "shopping list" })).not.toBeChecked();
+      await expect(step(page, "Review & import").locator("fieldset input:not(:checked)")).toHaveCount(1);
+    });
+
+    test("when Steam is asked for again", async ({ page }) => {
+      await chooseFileWhileFetching(page);
+      await letGo(page, "steam");
+      await expect(notLoaded(page)).toBeVisible();
+      await button(page, "Back").click();
+      const before = await places(page);
+      await hold(page, "steam");
+      await fetchSteam(page);
+      await expect(button(page, "Fetching...")).toBeVisible();
+      await expect(notLoaded(page)).toHaveCount(0);
+      expect((await places(page)).map(([, , , top]) => top)).toEqual(before.map(([, , , top]) => top));
+    });
+  });
+}
