@@ -11,6 +11,7 @@ import {
   type RawgScreenshot,
 } from "@/db";
 import { getGame, getMovies, getScreenshots, searchByTitle } from "@/apis/rawg";
+import { isMissingKeyError } from "@/state/apiKeys";
 import type { RawgStatus } from "./types";
 
 type RequestTask<T> = () => Promise<T>;
@@ -99,8 +100,7 @@ export async function loadRawg(identity: Identity, opts: { media: boolean }): Pr
     if (opts.media) rawg = await ensureMedia(rawg);
     return { rawg, status: "ready" };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { rawg, status: /api key/i.test(message) ? "needs-key" : "failed" };
+    return { rawg, status: isMissingKeyError(error, "rawg") ? "needs-key" : "failed" };
   }
 }
 

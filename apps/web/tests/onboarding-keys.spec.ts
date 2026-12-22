@@ -30,6 +30,7 @@ test("in a browser, a RAWG key can be added, used by Explore, and removed", asyn
   await page.goto("/explore");
   await expect(page.getByText(/add your rawg key/i)).toBeVisible();
   await expect(page.getByText("VITE_")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Add a RAWG key" }).getByLabel("RAWG key", { exact: true })).toBeVisible();
 
   await page.goto("/settings#keys");
   await expect(rawgRow(page)).toContainText("Not added");
@@ -46,6 +47,35 @@ test("in a browser, a RAWG key can be added, used by Explore, and removed", asyn
   await rawgRow(page).getByRole("button", { name: "Remove" }).click();
   await expect(rawgRow(page)).toContainText("Not added");
   expect((await dumpStores(page)).apiKeys).toEqual([]);
+});
+
+test("Explore asks for a missing key and shows the games once it is saved", async ({ page }) => {
+  await mockRawg(page);
+  await page.goto("/explore");
+  await page.getByLabel("RAWG key", { exact: true }).fill(GOOD_KEY);
+  await page.getByRole("button", { name: "Save and test" }).click();
+  await expect(page.getByText("Found Game").first()).toBeVisible();
+  await expect(page.getByLabel("RAWG key", { exact: true })).toHaveCount(0);
+});
+
+test("game details open without a key, ask for it, and go on once it is saved", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("https://api.rawg.io/**", (route) => {
+    const { pathname } = new URL(route.request().url());
+    const game = { id: 1, slug: "hades", name: "Hades", description: "Fight out of hell.", stores: [] };
+    return route.fulfill({ json: pathname.endsWith("/games/1") ? game : { results: pathname.endsWith("/games") ? [game] : [] } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Look around with sample games" }).click();
+  const game = page.getByRole("article").filter({ has: page.getByRole("button", { name: "Hades", exact: true }) });
+  await game.getByRole("button", { name: "Hades", exact: true }).click();
+  await expect(game.getByText("You paid")).toBeVisible();
+  await expect(game.getByLabel("RAWG key", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  await game.getByLabel("RAWG key", { exact: true }).fill(GOOD_KEY);
+  await game.getByRole("button", { name: "Save and test" }).click();
+  await expect(game.getByText("Fight out of hell.")).toBeVisible({ timeout: 15_000 });
+  await expect(game.getByLabel("RAWG key", { exact: true })).toHaveCount(0);
 });
 
 test("a key RAWG refuses is not saved", async ({ page }) => {

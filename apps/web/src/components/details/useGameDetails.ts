@@ -134,8 +134,9 @@ export function useGameDetails(
       ]);
       if (!rawgResult) return;
       publish({ rawg: rawgResult.rawg, rawgStatus: rawgResult.status });
-      // A failed lookup is not remembered, so opening the game again tries once more.
-      if (!cancelled && rawgResult.status !== "failed") remember(identityId, sources);
+      // Without an answer nothing is remembered, so opening the game again tries once more.
+      const answered = rawgResult.status === "ready" || rawgResult.status === "not-found";
+      if (!cancelled && answered) remember(identityId, sources);
     }
 
     run().catch((error: unknown) => {

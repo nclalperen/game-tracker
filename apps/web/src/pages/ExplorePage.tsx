@@ -12,6 +12,8 @@ import {
   removeWishlistItem,
   WISHLIST_SOURCE_USER,
 } from "@/db";
+import KeyPrompt from "@/components/KeyPrompt";
+import { isMissingKeyError } from "@/state/apiKeys";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
 
 const GameDetails = lazy(() => import("../components/details/GameDetails"));
@@ -21,7 +23,7 @@ type TabKey = "trending" | "upcoming" | "new";
 type ExploreState =
   | { status: "loading"; items: RawgListItem[] }
   | { status: "ready"; items: RawgListItem[]; fetchedAt: string }
-  | { status: "error"; items: RawgListItem[]; message: string };
+  | { status: "error"; items: RawgListItem[]; message: string; needsKey: boolean };
 
 type SuggestedTabConfig = {
   label: string;
@@ -121,6 +123,7 @@ function fallbackManualAppId(rawgId: number): number {
 
 export default function ExplorePage(): JSX.Element {
   const [tab, setTab] = useState<TabKey>("trending");
+  const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<ExploreState>({ status: "loading", items: [] });
   const [identityMap, setIdentityMap] = useState<IdentityMap>(new Map());
   const [expandedIdentityId, setExpandedIdentityId] = useState<string | null>(null);
@@ -169,6 +172,7 @@ export default function ExplorePage(): JSX.Element {
             status: "error",
             items: prev.items,
             message: error?.message ?? "Failed to load RAWG list.",
+            needsKey: isMissingKeyError(error, "rawg"),
           }));
         }
       }
@@ -177,7 +181,7 @@ export default function ExplorePage(): JSX.Element {
     return () => {
       cancelled = true;
     };
-  }, [tab]);
+  }, [tab, attempt]);
 
   useEffect(() => {
     if (state.status !== "ready") {
@@ -311,7 +315,13 @@ export default function ExplorePage(): JSX.Element {
         </div>
       ) : null}
 
-      {state.status === "error" ? (
+      {state.status === "error" && state.needsKey ? (
+        <KeyPrompt
+          provider="rawg"
+          description="Explore shows games from RAWG, which needs a free key."
+          onSaved={() => setAttempt((count) => count + 1)}
+        />
+      ) : state.status === "error" ? (
         <div className="rounded-3xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">
           {state.message}
         </div>
