@@ -61,7 +61,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const { identity } = row;
   const title = identity?.title?.trim() ?? "";
   const editing = useEditing(row);
-  const { draft, change: patch, receive, offer } = editing;
+  const { draft, change: patch, receive, forget, offer } = editing;
   const appidInput = draft.appid;
   const [busy, setBusy] = useState<string | null>(null);
   /** Shown inside the dialog, because the page behind it is hidden from assistive technology. */
@@ -70,8 +70,8 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const { enabled: hltbOn, fetchTTB } = useHLTB();
 
   const setAppidInput = (appid: string) => {
-    if (editing.steam) setMessage("The Steam app ID changed, so the playtime found before won't be saved.");
-    patch({ appid });
+    const dropped = editing.changeAppId(appid);
+    if (dropped) setMessage(`You changed the Steam app ID, so nothing found with the old one is kept. Dropped: ${dropped}.`);
   };
 
   /** Runs one lookup at a time and always ends with a message, also when it fails. */
@@ -88,10 +88,16 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     }
   };
 
+  /** An older find for the field goes too, because it is no longer what the source says. */
+  const foundNothing = (field: keyof Draft, message: string) => {
+    forget(field);
+    return message;
+  };
+
   // The look-ups only fill the form. Nothing is saved before Save.
   const lookUpOpenCritic = async () => {
     const found = await fetchOpenCriticScore(title);
-    if (found == null) return "OpenCritic has no score for this game.";
+    if (found == null) return foundNothing("openCritic", "OpenCritic has no score for this game.");
     const openCritic = Math.round(found);
     return receive("openCritic", "OpenCritic score", { values: { openCritic }, says: `OpenCritic says ${openCritic}.` });
   };
@@ -99,20 +105,20 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const lookUpMetacritic = async () => {
     await loadMCIndex();
     const entry = await getMCEntry(mcKey(title, identity?.platform, undefined));
-    if (!entry?.score) return "Metacritic has no score for this game.";
+    if (!entry?.score) return foundNothing("metacritic", "Metacritic has no score for this game.");
     const metacritic = Math.round(entry.score);
     return receive("metacritic", "Metacritic score", { values: { metacritic }, says: `Metacritic says ${metacritic}.` });
   };
 
   const lookUpHours = async () => {
     const { mainMedianHours: hours, source } = await fetchTTB(title, identity?.platform);
-    if (hours == null || source === "off") return "HowLongToBeat has no time for this game.";
+    if (hours == null || source === "off") return foundNothing("hours", "HowLongToBeat has no time for this game.");
     return receive("hours", "Hours to beat", { values: { hours }, says: `HowLongToBeat says ${hours}.`, hoursSource: source });
   };
 
   const lookUpIgdb = async () => {
     const cover = (await fetchMeta(title)).igdbCoverId;
-    if (!cover) return "IGDB does not know this game.";
+    if (!cover) return foundNothing("cover", "IGDB does not know this game.");
     return receive("cover", "Cover", { values: { cover }, says: "IGDB found a cover." });
   };
 
@@ -127,17 +133,25 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
 
   const lookUpPrice = () =>
     askSteam(findSteamPrice, (found) => {
-      if (!found) return "Steam has no price for this game.";
+      if (!found) return foundNothing("price", "Steam has no price for this game.");
       const { price, currency } = found;
-      return receive("price", "Price you paid", { values: { price, currency }, says: `Steam says ${formatMoney(price, currency)}.` });
+      const says = `Steam says ${formatMoney(price, currency)}.`;
+      return receive("price", "Price you paid", { values: { price, currency }, says, fromSteam: true });
     });
 
   const lookUpPlaytime = () => {
-    editing.setSteam(null);
+    /** Without a new answer the one from before goes, and the message says so. */
+    const failed = (reason: string) => {
+      const dropped = editing.dropPlaytime();
+      return dropped ? `${reason} What Steam said before is no longer kept: ${dropped}.` : reason;
+    };
     return askSteam(findSteamPlaytime, (found) => {
-      if ("problem" in found) return found.problem;
+      if ("problem" in found) return failed(found.problem);
       editing.setSteam(found);
       return `Steam says you played ${formatMinutes(found.owned.playtimeForeverMin)}. Press Save to keep it.`;
+    }).catch((error) => {
+      console.error("Steam playtime failed", error);
+      return failed(describeFailure("Steam playtime", error));
     });
   };
 
@@ -146,12 +160,23 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     setMessage(`${label} filled in. Press Save to keep it.`);
   };
 
+  /** Closes without saving. A game that was deleted elsewhere meanwhile leaves the list too. */
+  const leave = () => {
+    onClose();
+    void db.library.get(row.id).then((entry) => {
+      if (!entry) notifyLibraryChanged();
+    });
+  };
+
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (editing.appIdChanged && draft.appid.trim() && !parseAppId(draft.appid)) return setMessage(NO_APP_ID);
     if (editing.appIdChanged && !identity) return setMessage("This entry is not linked to a game.");
     try {
-      await editing.save();
+      if (!(await editing.save())) {
+        onNotify(`${title || "This game"} is no longer in your library, so nothing was saved.`);
+        return leave();
+      }
     } catch (error) {
       console.error("Save failed", error);
       return setMessage("The game could not be saved. Try again.");
@@ -189,7 +214,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const context = [identity?.platform, row.account?.label, row.member?.name, ...(row.services ?? [])].filter(Boolean);
 
   return (
-    <Modal open title={`Edit ${title || "untitled game"}`} onClose={onClose}>
+    <Modal open title={`Edit ${title || "untitled game"}`} onClose={leave}>
       <form className="space-y-5" onSubmit={save}>
         {context.length ? <p className="text-sm">{[...new Set(context)].join(" · ")}</p> : null}
 
@@ -271,7 +296,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
           <button type="submit" className="btn">
             Save
           </button>
-          <button type="button" className="btn-ghost" onClick={onClose}>
+          <button type="button" className="btn-ghost" onClick={leave}>
             Cancel
           </button>
           <button type="button" className="btn-ghost ml-auto !text-red-700 dark:!text-red-300" onClick={remove}>

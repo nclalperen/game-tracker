@@ -323,3 +323,192 @@ for (const [name, command, answer, says] of [
     await expect(status(dialog)).toHaveText(says);
   });
 }
+
+/** Changes the database behind the page's back, as a second tab does. */
+const elsewhere = (page: Page, entry: object | null) =>
+  page.evaluate(async (entry) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    if (entry) await db.library.update("e", entry);
+    else await db.library.delete("e");
+  }, entry);
+
+const useIt = (dialog: Locator) => dialog.getByRole("button", { name: "Use it" });
+
+for (const button of ["Save", "Cancel"]) {
+  test(`a game deleted elsewhere leaves the list after ${button}, and nothing is written`, async ({ page }) => {
+    const dialog = await openEditor(page, FILLED);
+    await elsewhere(page, null);
+    const before = await everything(page);
+    await lookUp(dialog, "Steam playtime");
+    await expect(status(dialog)).toHaveText(/25 h/);
+    await field(dialog, "Hours to beat").fill("40");
+    await dialog.getByRole("button", { name: button, exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect(page.getByRole("article")).toHaveCount(0);
+    const said = page.getByText("Hades is no longer in your library, so nothing was saved.");
+    await expect(said).toHaveCount(button === "Save" ? 1 : 0);
+    expect(await everything(page)).toEqual(before);
+  });
+}
+
+test("a price or a currency changed alone is saved beside what another tab saved meanwhile", async ({ page }) => {
+  const price = async () => {
+    const { entry } = await saved(page);
+    return [entry.price, entry.currencyCode];
+  };
+  let dialog = await openEditor(page, FILLED);
+  await elsewhere(page, { price: 20 });
+  await field(dialog, "Currency").selectOption("TRY");
+  await save(dialog);
+  expect(await price()).toEqual([20, "TRY"]);
+
+  await elsewhere(page, { price: 12.5, currencyCode: "EUR" });
+  dialog = await reopen(page);
+  await expect(field(dialog, "Currency")).toHaveValue("EUR");
+  await elsewhere(page, { price: 20, currencyCode: "TRY" });
+  await field(dialog, "Price you paid").fill("9");
+  await save(dialog);
+  expect(await price()).toEqual([9, "TRY"]);
+
+  // Steam's price is taken with its currency, also when that is the one the window opened with.
+  await elsewhere(page, { price: 12.5, currencyCode: "USD" });
+  dialog = await reopen(page);
+  await expect(field(dialog, "Currency")).toHaveValue("USD");
+  await elsewhere(page, { price: 20, currencyCode: "TRY" });
+  await lookUp(dialog, "Steam price");
+  await useIt(dialog).click();
+  await save(dialog);
+  expect(await price()).toEqual([6.24, "USD"]);
+
+  dialog = await reopen(page);
+  await field(dialog, "Price you paid").fill("");
+  await save(dialog);
+  expect(await price()).toEqual([undefined, undefined]);
+});
+
+test("Steam's price beside a chosen currency does not say that the price was filled in", async ({ page }) => {
+  const dialog = await openEditor(page);
+  await field(dialog, "Currency").selectOption("TRY");
+  await lookUp(dialog, "Steam price");
+  await expect(status(dialog)).toHaveText(
+    "You chose a currency, so Steam's price stands below the empty price field. Press “Use it” to take it with its own currency.",
+  );
+  await expect(field(dialog, "Price you paid")).toHaveValue("");
+  await expect(field(dialog, "Currency")).toHaveValue("TRY");
+  await useIt(dialog).click();
+  await expect(field(dialog, "Price you paid")).toHaveValue("6.24");
+  await expect(field(dialog, "Currency")).toHaveValue("USD");
+});
+
+test("another Steam app ID drops everything found with the old one, and keeps what was typed", async ({ page }) => {
+  const dialog = await openEditor(page, FILLED);
+  const appid = field(dialog, "Steam app ID or store address");
+  const dropped = (what: string) =>
+    expect(status(dialog)).toHaveText(`You changed the Steam app ID, so nothing found with the old one is kept. Dropped: ${what}.`);
+  await field(dialog, "Hours to beat").fill("40");
+  await field(dialog, "Price you paid").fill("3");
+  for (const take of [true, false]) {
+    await appid.fill("1145360");
+    await lookUp(dialog, "Steam price");
+    await expect(dialog.getByText("Steam says $6.24.")).toBeVisible();
+    if (take) await useIt(dialog).click();
+    await lookUp(dialog, "Steam playtime");
+    await expect(dialog.getByText("Steam suggests Playing.")).toBeVisible();
+    if (take) await useIt(dialog).click();
+    await expect(field(dialog, "Price you paid")).toHaveValue(take ? "6.24" : "3");
+    await expect(field(dialog, "Status")).toHaveValue(take ? "Playing" : "Backlog");
+
+    // The address of the same game is no other number.
+    await appid.fill("https://store.steampowered.com/app/1145360/Hades/");
+    await expect(field(dialog, "Price you paid")).toHaveValue(take ? "6.24" : "3");
+    await appid.fill("620");
+    await dropped("price, playtime, status");
+    await expect(useIt(dialog)).toHaveCount(0);
+    for (const [label, value] of Object.entries({ Status: "Backlog", "Price you paid": "3", Currency: "EUR", "Hours to beat": "40" })) {
+      await expect(field(dialog, label), label).toHaveValue(value);
+    }
+  }
+  await save(dialog);
+  const { entry, game } = await saved(page);
+  expect(entry).toEqual({ ...FILLED.entry, status: "Backlog", price: 3, ttbMedianMainH: 40 });
+  expect(game).toEqual({ ...FILLED.game, ttbMedianMainH: 40, appid: 620 });
+
+  // An empty field is empty again.
+  const again = await reopen(page);
+  await field(again, "Price you paid").fill("");
+  await field(again, "Currency").selectOption("");
+  await lookUp(again, "Steam price");
+  await expect(field(again, "Price you paid")).toHaveValue("6.24");
+  await field(again, "Steam app ID or store address").fill("1145360");
+  await dropped("price");
+  await expect(field(again, "Price you paid")).toHaveValue("");
+});
+
+test("the window says when playtime from before is no longer kept", async ({ page }) => {
+  const dialog = await openEditor(page);
+  const appid = field(dialog, "Steam app ID or store address");
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText(/25 h/);
+  await appid.fill("620");
+  await appid.fill("1145360");
+  await expect(status(dialog)).toHaveText(
+    "You changed the Steam app ID, so nothing found with the old one is kept. Dropped: playtime, status.",
+  );
+
+  await lookUp(dialog, "Steam playtime");
+  await useIt(dialog).click();
+  await page.evaluate(() => {
+    const { __TAURI_INTERNALS__: desktop } = window as any;
+    const { invoke } = desktop;
+    desktop.invoke = async (command: string) => {
+      if (command === "steam_get_owned_games") throw "error sending request";
+      return invoke(command);
+    };
+  });
+  await lookUp(dialog, "Steam playtime");
+  await expect(status(dialog)).toHaveText(
+    "Steam could not be reached. Try again later. What Steam said before is no longer kept: playtime, status.",
+  );
+  await expect(field(dialog, "Status")).toHaveValue("Backlog");
+  await save(dialog);
+  expect((await saved(page)).entry).toEqual({ status: "Backlog" });
+  expect((await dumpStores(page)).steamOwned).toEqual([]);
+});
+
+test("in the browser the focus moves on after taking the cover", async ({ page }) => {
+  await openEditor(page, { game: { igdbCoverId: "co1" } });
+  await page.addInitScript(() => Reflect.deleteProperty(window, "__TAURI_INTERNALS__"));
+  await page.reload();
+  const dialog = await reopen(page);
+  await expect(dialog.getByRole("button", { name: "OpenCritic score (desktop app only)" })).toBeDisabled();
+  await lookUp(dialog, "IGDB data");
+  await useIt(dialog).click();
+  await expect(useIt(dialog)).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Metacritic score", exact: true })).toBeFocused();
+});
+
+test("an offer goes when the source has no time any more", async ({ page }) => {
+  const dialog = await openEditor(page, { ...FILLED, title: "Zzyx Nowhere" });
+  await lookUp(dialog, "HowLongToBeat hours");
+  await expect(dialog.getByText("HowLongToBeat says 9.", { exact: true })).toBeVisible();
+  await page.evaluate(() => {
+    const { __TAURI_INTERNALS__: desktop } = window as any;
+    desktop.invoke = async () => ({ main_median_hours: null });
+  });
+  await lookUp(dialog, "HowLongToBeat hours");
+  await expect(status(dialog)).toHaveText("HowLongToBeat has no time for this game.");
+  await expect(useIt(dialog)).toHaveCount(0);
+});
+
+// "1869" has 0 hours in the list that comes with the app. The other game has them on the website.
+for (const [title, hours] of [["1869", null], ["Zzyx Nowhere", 0]] as const) {
+  for (const [kind, game] of [["an empty", {}], ["a filled", FILLED]] as const) {
+    test(`0 hours for ${title} are no time to beat for ${kind} game`, async ({ page }) => {
+      const dialog = await openEditor(page, { ...game, title }, { hltb_search: { main_median_hours: hours, source: "hltb" } });
+      await lookUp(dialog, "HowLongToBeat hours");
+      await expect(status(dialog)).toHaveText("HowLongToBeat has no time for this game.");
+      await expect(field(dialog, "Hours to beat")).toHaveValue(kind === "a filled" ? "33" : "");
+      await expect(useIt(dialog)).toHaveCount(0);
+    });
+  }
+}
