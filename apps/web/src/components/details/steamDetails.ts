@@ -24,10 +24,10 @@ import {
   type SteamAchievementItem,
   type SteamAchievementsRow,
   type SteamOwnedRow,
-  type SteamPriceRow,
   type SteamRecentRow,
   type SteamSchemaEntry,
 } from "@/db";
+import { currentOffer, loadSavedPrices, type SavedPrices } from "@/deals/derive";
 import { isTauri } from "@/desktop/bridge";
 import {
   getCurrentPlayers,
@@ -47,8 +47,10 @@ import type {
   SteamPriceSummary,
 } from "./types";
 
-export const NO_STEAM_EXTRAS: SteamExtras = {
-  price: null,
+/** The price comes from `loadSteamPrice`, because it can change while the rest is remembered. */
+export type SteamExtrasButPrice = Omit<SteamExtras, "price">;
+
+export const NO_STEAM_EXTRAS: SteamExtrasButPrice = {
   news: [],
   achievements: null,
   owned: null,
@@ -72,10 +74,10 @@ async function readRow<T>(
 }
 
 /**
- * Steam data for one game. With `refresh: false` it only reads what is saved on
+ * Steam data for one game, except its price. With `refresh: false` it only reads what is saved on
  * this device. Refreshing needs the desktop app, because the browser cannot call Steam.
  */
-export async function loadSteamExtras(identity: Identity, opts: { refresh: boolean }): Promise<SteamExtras> {
+export async function loadSteamExtras(identity: Identity, opts: { refresh: boolean }): Promise<SteamExtrasButPrice> {
   const appid = identity.appid;
   if (!appid) return NO_STEAM_EXTRAS;
   const online = opts.refresh && isTauri;
@@ -85,29 +87,7 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
     () => null,
   );
 
-  const [priceRow, newsRow, playersRow, schemaRow, ownedRow, recentRow, achievementsRow] = await Promise.all([
-    readRow(() => getSteamPriceRow(appid), {
-      wanted: (row) => online && (isSteamPriceStale(row) || row?.discountPercent == null),
-      run: async () => {
-        const region = await getSteamRegion();
-        const fresh = await getPrice(appid, region);
-        if (!fresh) return;
-        await saveForRegion(region, async () => {
-          const saved = await getSteamPriceRow(appid);
-          // Only the discount is missing. An answer with another price is older than the saved one.
-          const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
-          if (!isSteamPriceStale(saved) && !samePrice) return;
-          await upsertSteamPriceRow({
-            appid,
-            currency: fresh.currency ?? "USD",
-            initial: fresh.initial ?? fresh.final ?? 0,
-            final: fresh.final ?? fresh.initial ?? 0,
-            discountPercent: fresh.discountPercent ?? 0,
-            lastFetchedISO: fresh.lastFetchedISO ?? now(),
-          });
-        });
-      },
-    }),
+  const [newsRow, playersRow, schemaRow, ownedRow, recentRow, achievementsRow] = await Promise.all([
     readRow(() => getSteamNewsRow(appid), {
       wanted: (row) => online && isSteamNewsStale(row),
       run: async () => {
@@ -161,7 +141,6 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
   ]);
 
   return {
-    price: toSteamPriceSummary(priceRow),
     news: Array.isArray(newsRow?.items) ? newsRow.items.slice(0, 6) : [],
     achievements: toAchievementsView(achievementsRow, schemaRow?.items ?? []),
     owned: toPlaytimeSummary(ownedRow),
@@ -217,20 +196,68 @@ function loadRecent(steamid: string, appid: number, online: boolean): Promise<St
   });
 }
 
-function toSteamPriceSummary(row: SteamPriceRow | undefined): SteamPriceSummary | null {
-  if (!row) return null;
-  const final = Number(row.final);
-  if (!Number.isFinite(final)) {
-    return null;
-  }
-  const currency = (row.currency ?? "").toUpperCase();
+/** The price the Wishlist and Deals show too. Like them it shows none without a currency. */
+function toSteamPriceSummary(saved: SavedPrices): SteamPriceSummary | null {
+  const offer = currentOffer(saved);
+  if (offer?.final == null || !offer.currency) return null;
   return {
-    amount: final / 100,
-    currency,
-    discountPercent: Number.isFinite(row.discountPercent) ? row.discountPercent : null,
-    lastFetchedISO: row.lastFetchedISO,
+    amount: offer.final / 100,
+    currency: offer.currency.toUpperCase(),
+    discountPercent: offer.discountPercent,
+    lastFetchedISO: offer.lastFetchedISO,
     source: "steam",
   };
+}
+
+/** Whether amounts are saved, but none of them is true any more. */
+function isOutdated(saved: SavedPrices): boolean {
+  const any = saved.price != null || saved.wishlists.some((item) => item.final != null);
+  return any && currentOffer(saved)?.final == null;
+}
+
+/**
+ * The Steam price of one game by the rule of the Wishlist. `refresh` first asks Steam when the saved
+ * price is old or incomplete, or with "outdated" only when a price is saved that isn't true any more.
+ * Asking needs the desktop app. Without an answer the saved amounts stay as they are.
+ */
+export async function loadSteamPrice(
+  identityId: string,
+  { refresh }: { refresh: boolean | "outdated" },
+): Promise<SteamPriceSummary | null> {
+  const appid = (await db.identities.get(identityId))?.appid;
+  if (!appid) return null;
+  const saved = await loadSavedPrices(appid);
+  const outdated = isOutdated(saved);
+  const incomplete = isSteamPriceStale(saved.price ?? undefined) || saved.price?.discountPercent == null;
+  if (!isTauri || !refresh || !(outdated || (refresh === true && incomplete))) return toSteamPriceSummary(saved);
+  try {
+    // The desktop side remembers a price for 3 days, also the one of a sale that is over.
+    await refreshPrice(appid, saved.inLibrary, outdated);
+  } catch {
+    // What is saved still counts.
+  }
+  return toSteamPriceSummary(await loadSavedPrices(appid));
+}
+
+async function refreshPrice(appid: number, inLibrary: boolean, fresh: boolean): Promise<void> {
+  const region = await getSteamRegion();
+  const answer = await getPrice(appid, region, { fresh });
+  if (!answer) return;
+  await saveForRegion(region, async () => {
+    const price = await getSteamPriceRow(appid);
+    const wishlists = await db.wishlists.where("appid").equals(appid).toArray();
+    // Only the discount is missing. An answer with another price is older than the saved one.
+    const samePrice = price?.final === answer.final && price.currency === answer.currency;
+    if (!isSteamPriceStale(price) && !samePrice && !isOutdated({ price, wishlists, inLibrary })) return;
+    await upsertSteamPriceRow({
+      appid,
+      currency: answer.currency ?? "USD",
+      initial: answer.initial ?? answer.final ?? 0,
+      final: answer.final ?? answer.initial ?? 0,
+      discountPercent: answer.discountPercent ?? 0,
+      lastFetchedISO: answer.lastFetchedISO ?? new Date().toISOString(),
+    });
+  });
 }
 
 function toPlaytimeSummary(row: SteamOwnedRow | SteamRecentRow | undefined | null): SteamPlaytimeSummary | null {

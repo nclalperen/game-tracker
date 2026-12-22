@@ -120,6 +120,8 @@ export type DealView = {
   priceFinal: number | null;
   priceInitial: number | null;
   discountPercent: number | null;
+  /** When Steam gave the price above. Null without a price. */
+  priceFetchedISO: string | null;
   saleEndISO: string | null;
   valuePerHour: number | null;
   dealScore: number;
@@ -246,6 +248,8 @@ export type SteamPriceRow = {
   /** Null when unknown. 0 means Steam said there is no sale. */
   discountPercent: number | null;
   lastFetchedISO: string;
+  /** When the sale of this price ends, known from a wish that is gone. Not indexed, and older rows lack it. */
+  saleEndISO?: string;
 };
 
 export type SteamNewsItem = {
@@ -1171,11 +1175,12 @@ export async function getSteamPriceRow(appid: number): Promise<SteamPriceRow | u
   return db.steamPrices.get(appid);
 }
 
+/** Keeps a sale end that is saved with the old amounts, unless it is over or Steam says there is no sale. */
 export async function upsertSteamPriceRow(price: SteamPriceRow): Promise<void> {
-  await db.steamPrices.put({
-    ...price,
-    lastFetchedISO: normalizeIso(price.lastFetchedISO),
-  });
+  const { saleEndISO, ...row } = { ...price, lastFetchedISO: normalizeIso(price.lastFetchedISO) };
+  const saved = await getSteamPriceRow(row.appid);
+  const end = row.discountPercent === 0 ? undefined : firstEndAfter(row.lastFetchedISO, [saleEndISO, saved?.saleEndISO]);
+  await db.steamPrices.put(end ? { ...row, saleEndISO: end } : row);
 }
 
 export function isSteamPriceStale(price: SteamPriceRow | undefined, ttlMs = STEAM_PRICE_TTL_MS): boolean {
@@ -1338,6 +1343,32 @@ function normalizeWishlistItem(item: WishlistItem): WishlistItem {
   };
 }
 
+/** From this end on, a price fetched at that time is out of date. */
+function firstEndAfter(fetchedISO: string, ends: (string | null | undefined)[]): string | undefined {
+  const fetched = Date.parse(fetchedISO) || 0;
+  const later = ends.filter((end): end is string => Boolean(end) && Date.parse(end!) > fetched);
+  return later.sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+}
+
+/**
+ * Only a wishlist entry learns from Steam when a sale ends. Before entries go, this hands their ends to
+ * the other amounts saved for the same games, so an ended sale doesn't come back once the wish is gone.
+ */
+async function handOverSaleEnds(going: WishlistItem[]): Promise<void> {
+  const goingIds = new Set(going.map((item) => item.id));
+  const withEnd = going.filter((item) => item.saleEndISO);
+  for (const appid of new Set(withEnd.map((item) => item.appid))) {
+    const ends = withEnd.filter((item) => item.appid === appid).map((item) => item.saleEndISO);
+    const price = await db.steamPrices.get(appid);
+    const priceEnd = price && firstEndAfter(price.lastFetchedISO, [price.saleEndISO, ...ends]);
+    if (priceEnd) await db.steamPrices.update(appid, { saleEndISO: priceEnd });
+    await db.wishlists.where("appid").equals(appid).modify((item) => {
+      if (goingIds.has(item.id) || item.final == null) return;
+      item.saleEndISO = firstEndAfter(item.lastFetchedISO, [item.saleEndISO, ...ends]) ?? item.saleEndISO;
+    });
+  }
+}
+
 export async function upsertWishlist(items: WishlistItem[], source = WISHLIST_SOURCE_STEAM): Promise<void> {
   if (!Array.isArray(items) || items.length === 0) return;
   const normalized = items.slice(0, WISHLIST_LIMIT).map((item) =>
@@ -1346,8 +1377,10 @@ export async function upsertWishlist(items: WishlistItem[], source = WISHLIST_SO
       source: item.source ?? source,
     }),
   );
-  await db.transaction("rw", db.wishlists, async () => {
-    await db.wishlists.where("source").equals(source).delete();
+  await db.transaction("rw", db.wishlists, db.steamPrices, async () => {
+    const old = db.wishlists.where("source").equals(source);
+    await handOverSaleEnds(await old.toArray());
+    await old.delete();
     if (normalized.length) {
       await db.wishlists.bulkPut(normalized);
     }
@@ -1417,28 +1450,48 @@ export async function addWishlistItem(draft: WishlistDraft): Promise<number> {
     final: draft.final ?? existing?.final ?? null,
     discountPercent: draft.discountPercent ?? existing?.discountPercent ?? null,
     saleEndISO: draft.saleEndISO ?? existing?.saleEndISO ?? null,
-    lastFetchedISO: now,
+    // Amounts that were there before keep their date, so an old price never looks like today's.
+    lastFetchedISO: draft.final == null && existing?.final != null ? existing.lastFetchedISO : now,
   });
   const id = await db.wishlists.put(item);
   notifyWishlistChanged();
   return id;
 }
 
-export async function removeWishlistItem(appid: number, source?: string): Promise<void> {
-  if (source) {
-    await db.wishlists.where("[source+appid]").equals([source, appid]).delete();
-  } else {
-    await db.wishlists.where("appid").equals(appid).delete();
-  }
+/** Returns the entries as they were, for `restoreWishlistItems`. */
+export async function removeWishlistItem(appid: number, source?: string): Promise<WishlistItem[]> {
+  const removed = await db.transaction("rw", db.wishlists, db.steamPrices, async () => {
+    const entries = source
+      ? db.wishlists.where("[source+appid]").equals([source, appid])
+      : db.wishlists.where("appid").equals(appid);
+    const items = await entries.toArray();
+    await handOverSaleEnds(items);
+    await entries.delete();
+    return items;
+  });
+  notifyWishlistChanged();
+  return removed;
+}
+
+/** Puts back what `removeWishlistItem` took, with its dates, notes and priority. An entry made meanwhile stays. */
+export async function restoreWishlistItems(items: WishlistItem[]): Promise<void> {
+  await db.transaction("rw", db.wishlists, async () => {
+    for (const item of items) {
+      if (await getWishlistItem(item.appid, item.source)) continue;
+      const { id, ...entry } = item;
+      const taken = id != null && (await db.wishlists.get(id));
+      await db.wishlists.put(taken ? entry : item);
+    }
+  });
   notifyWishlistChanged();
 }
 
 export async function clearWishlist(source?: string): Promise<void> {
-  if (source) {
-    await db.wishlists.where("source").equals(source).delete();
-  } else {
-    await db.wishlists.clear();
-  }
+  await db.transaction("rw", db.wishlists, db.steamPrices, async () => {
+    const entries = source ? db.wishlists.where("source").equals(source) : db.wishlists.toCollection();
+    await handOverSaleEnds(await entries.toArray());
+    await entries.delete();
+  });
   notifyWishlistChanged();
 }
 
