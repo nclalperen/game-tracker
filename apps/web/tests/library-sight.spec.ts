@@ -37,7 +37,15 @@ async function openGames(page: Page, games: Game[]) {
 
 test("an opened game has room for both boxes, wherever it is in its row", async ({ page }) => {
   await openSamples(page);
-  for (const title of ["Celeste", "Hades", "Outer Wilds"]) {
+  const titles = ["Celeste", "Hades", "Outer Wilds"];
+  // A card's place inside the grid.
+  const place = (title: string) =>
+    card(page, title).evaluate(
+      (el) => el.getBoundingClientRect().top - el.closest('[role="list"]')!.getBoundingClientRect().top,
+    );
+  const closedPlaces: number[] = [];
+  for (const title of titles) closedPlaces.push(await place(title));
+  for (const title of titles) {
     const top = (await card(page, title).boundingBox())!.y;
     await open(page, title);
     for (const name of ["Library snapshot", "Steam play history"]) {
@@ -46,6 +54,10 @@ test("an opened game has room for both boxes, wherever it is in its row", async 
     }
     expect((await card(page, title).boundingBox())!.y).toBeCloseTo(top, 0);
     await open(page, title);
+    // The rows below move back a couple of frames after the card closes: wait before reading the next place.
+    for (const [index, other] of titles.entries()) {
+      await expect.poll(() => place(other)).toBeCloseTo(closedPlaces[index], 0);
+    }
   }
 });
 
