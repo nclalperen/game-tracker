@@ -147,8 +147,7 @@ test("a file after Steam leads to the rows of the file alone", async ({ page }) 
   await fetchSteam(page);
   await expect(step(page, "Review & import")).toBeVisible();
   await button(page, "Back").click();
-  // Steam has no columns to match, so this goes on to the first step.
-  await button(page, "Back").click();
+  // Steam has no columns to match, so Back from its review lands on "Select source".
   await chooseFile(page);
   await button(page, "Continue").click();
   await importShown(page, FILE_ROWS);

@@ -1,42 +1,19 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { flags, normalizeTitle, type Identity, type LibraryItem, type Status } from "@tracker/core";
+import { useRef, useState, type FormEvent } from "react";
+import { flags, formatMinutes, normalizeTitle, type Status } from "@tracker/core";
 import Modal from "@/components/Modal";
 import { DataInspector } from "@/components/DataInspector";
 import { getMCEntry, loadMCIndex, mcKey } from "@/data/metacriticIndex";
-import { db, getPriceCurrency } from "@/db";
+import { db } from "@/db";
 import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { useHLTB } from "@/hooks/useHLTB";
 import { useIGDB } from "@/hooks/useIGDB";
-import { currencyOptions } from "@/utils/currency";
+import { currencyOptions, formatMoney } from "@/utils/currency";
 import Field from "@/ui/Field";
 import { confirmAction, showToast } from "@/ui/dialogs";
 import { invalidateGameDetails } from "./detailsModule";
-import { criticScores, hoursToBeat, reloadLibrary, STATUSES, type Row } from "./rows";
-import { findSteamPrice, syncSteamPlaytime } from "./steamSync";
-
-type Draft = {
-  status: Status;
-  price: number | null;
-  currency: string;
-  hours: number | null;
-  openCritic: number | null;
-  metacritic: number | null;
-};
-
-function toDraft(row: Row): Draft {
-  return {
-    status: row.status,
-    price: row.price ?? null,
-    currency: row.currencyCode ?? "",
-    hours: hoursToBeat(row),
-    ...criticScores(row),
-  };
-}
-
-function parseAppId(input: string): number | null {
-  const match = input.trim().match(/^(\d+)$|store\.steampowered\.com\/app\/(\d+)/i);
-  return match ? Number(match[1] ?? match[2]) : null;
-}
+import { describeFailure, Offer, parseAppId, useEditing, WithOffers, type Draft, type Found } from "./editing";
+import { reloadLibrary, STATUSES, type Row } from "./rows";
+import { findSteamPlaytime, findSteamPrice } from "./steamSync";
 
 function NumberField({
   label,
@@ -64,6 +41,8 @@ function NumberField({
   );
 }
 
+const NO_APP_ID = "Enter a Steam app ID or the address of a Steam store page.";
+
 type EditorProps = {
   row: Row;
   onClose: () => void;
@@ -73,139 +52,135 @@ type EditorProps = {
 export default function GameEditor({ row, onClose }: EditorProps) {
   const { identity } = row;
   const title = identity?.title?.trim() ?? "";
-  const appid = identity?.appid ?? null;
-  const [draft, setDraft] = useState<Draft>(() => toDraft(row));
-  const [appidInput, setAppidInput] = useState(appid ? String(appid) : "");
+  const editing = useEditing(row);
+  const { draft, change: patch, receive, forget, offer } = editing;
+  const appidInput = draft.appid;
   const [busy, setBusy] = useState<string | null>(null);
   /** Shown inside the dialog, because the page behind it is hidden from assistive technology. */
   const [message, setMessage] = useState("");
   const { enabled: igdbOn, fetchMeta } = useIGDB();
   const { enabled: hltbOn, fetchTTB } = useHLTB();
-  const patch = (changes: Partial<Draft>) => setDraft((prev) => ({ ...prev, ...changes }));
 
-  useEffect(() => setAppidInput(appid ? String(appid) : ""), [appid]);
-
-  // Only a new price takes the usual currency. A saved price without one stays that way until the person says.
-  const hadPrice = row.price != null;
-  useEffect(() => {
-    if (hadPrice) return;
-    let cancelled = false;
-    void getPriceCurrency().then((code) => {
-      if (!cancelled && code) setDraft((prev) => (prev.currency ? prev : { ...prev, currency: code }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [hadPrice]);
-
-  const store = async (item: Partial<LibraryItem>, game: Partial<Identity> = {}) => {
-    if (Object.keys(item).length) await db.library.update(row.id, item);
-    if (identity?.id && Object.keys(game).length) await db.identities.update(identity.id, game);
-    invalidateGameDetails(row.identityId);
-    void reloadLibrary();
+  /** What was dropped while a look-up was running. Its answer must not push this out of sight. */
+  const droppedNote = useRef("");
+  const setAppidInput = (appid: string) => {
+    const dropped = editing.changeAppId(appid);
+    if (!dropped) return;
+    droppedNote.current = `You changed the Steam app ID, so nothing found with the old one is kept. Dropped: ${dropped}.`;
+    setMessage(droppedNote.current);
   };
 
   /** Runs one lookup at a time and always ends with a message, also when it fails. */
   const run = (name: string, task: () => Promise<string>) => async () => {
     setBusy(name);
     setMessage("");
+    droppedNote.current = "";
+    const answer = (text: string) => setMessage([droppedNote.current, text].filter(Boolean).join(" "));
     try {
-      setMessage(await task());
+      answer(await task());
     } catch (error) {
       console.error(`${name} failed`, error);
-      setMessage(error instanceof Error && error.message ? error.message : `${name} did not answer.`);
+      answer(describeFailure(name, error));
     } finally {
       setBusy(null);
     }
   };
 
+  /** An older find for the field goes too, because it is no longer what the source says. */
+  const foundNothing = (field: keyof Draft, message: string) => {
+    forget(field);
+    return message;
+  };
+
+  // The look-ups only fill the form. Nothing is saved before Save.
   const lookUpOpenCritic = async () => {
     const found = await fetchOpenCriticScore(title);
-    if (found == null) return "OpenCritic has no score for this game.";
-    const score = Math.round(found);
-    patch({ openCritic: score, metacritic: null });
-    await store({ ocScore: score, mcScore: undefined }, { ocScore: score, mcScore: null, criticScoreSource: "opencritic" });
-    return `OpenCritic score set to ${score}.`;
+    if (found == null) return foundNothing("openCritic", "OpenCritic has no score for this game.");
+    const openCritic = Math.round(found);
+    return receive("openCritic", "OpenCritic score", { values: { openCritic }, says: `OpenCritic says ${openCritic}.` });
   };
 
   const lookUpMetacritic = async () => {
     await loadMCIndex();
     const entry = await getMCEntry(mcKey(title, identity?.platform, undefined));
-    if (!entry?.score) return "Metacritic has no score for this game.";
-    const score = Math.round(entry.score);
-    patch({ metacritic: score, openCritic: null });
-    await store({ mcScore: score, ocScore: undefined }, { mcScore: score, ocScore: null, criticScoreSource: "metacritic" });
-    return `Metacritic score set to ${score}.`;
+    if (!entry?.score) return foundNothing("metacritic", "Metacritic has no score for this game.");
+    const metacritic = Math.round(entry.score);
+    return receive("metacritic", "Metacritic score", { values: { metacritic }, says: `Metacritic says ${metacritic}.` });
   };
 
   const lookUpHours = async () => {
     const { mainMedianHours: hours, source } = await fetchTTB(title, identity?.platform);
-    if (hours == null) return "HowLongToBeat has no time for this game.";
-    patch({ hours });
-    await store({ ttbMedianMainH: hours }, { ttbMedianMainH: hours, ...(source === "off" ? {} : { ttbSource: source }) });
-    return `Hours to beat set to ${hours}.`;
+    if (hours == null || source === "off") return foundNothing("hours", "HowLongToBeat has no time for this game.");
+    return receive("hours", "Hours to beat", { values: { hours }, says: `HowLongToBeat says ${hours}.`, hoursSource: source });
   };
 
   const lookUpIgdb = async () => {
-    const meta = await fetchMeta(title);
-    if (!meta) return "IGDB does not know this game.";
-    await store({}, meta as Partial<Identity>);
-    return "IGDB data saved.";
+    const cover = (await fetchMeta(title)).igdbCoverId;
+    if (!cover) return foundNothing("cover", "IGDB does not know this game.");
+    return receive("cover", "Cover", { values: { cover }, says: "IGDB found a cover." });
   };
 
-  const lookUpPrice = async () => {
-    const found = appid ? await findSteamPrice(appid) : null;
-    if (!found) return "Steam has no price for this game.";
-    patch({ price: found.price, currency: found.currency });
-    return "Steam price filled in. Press Save to keep it.";
+  /** Asks Steam about the number in the field, and drops the answer if the number changed meanwhile. */
+  const askSteam = async <T,>(ask: (appid: number) => Promise<T>, read: (answer: T) => string) => {
+    const appid = parseAppId(draft.appid);
+    if (!appid) return NO_APP_ID;
+    const answer = await ask(appid);
+    if (editing.currentAppId() !== appid) return "The Steam app ID changed before Steam answered. Look it up again.";
+    return read(answer);
   };
 
-  const syncSteam = async () => {
-    if (!appid) return "Add the Steam app ID first.";
-    const { message, status } = await syncSteamPlaytime(row, appid);
-    if (status) patch({ status });
-    await store({});
-    return message;
+  const lookUpPrice = () =>
+    askSteam(findSteamPrice, (found) => {
+      if (!found) return foundNothing("price", "Steam has no price for this game.");
+      const { price, currency } = found;
+      const says = `Steam says ${formatMoney(price, currency)}.`;
+      return receive("price", "Price you paid", { values: { price, currency }, says });
+    });
+
+  const lookUpPlaytime = () => {
+    /** Without a new answer the one from before goes, and the message says so. */
+    const failed = (reason: string) => {
+      const dropped = editing.dropPlaytime();
+      return dropped ? `${reason} What Steam said before is no longer kept: ${dropped}.` : reason;
+    };
+    return askSteam(findSteamPlaytime, (found) => {
+      if ("problem" in found) return failed(found.problem);
+      editing.setSteam(found);
+      return `Steam says you played ${formatMinutes(found.owned.playtimeForeverMin)}. Press Save to keep it.`;
+    }).catch((error) => {
+      console.error("Steam playtime failed", error);
+      return failed(describeFailure("Steam playtime", error));
+    });
   };
 
-  const saveAppId = async () => {
-    const parsed = parseAppId(appidInput);
-    if (!parsed) return "Enter a Steam app ID or the address of a Steam store page.";
-    if (!identity) return "This entry is not linked to a game.";
-    await store({}, { appid: parsed });
-    return `Steam app ID ${parsed} saved.`;
+  const takeFound = (field: keyof Draft, found: Found, label: string) => {
+    editing.take(field, found);
+    setMessage(`${label} filled in. Press Save to keep it.`);
+  };
+
+  /** Closes without saving. A game that was deleted elsewhere meanwhile leaves the list too. */
+  const leave = () => {
+    onClose();
+    void db.library.get(row.id).then((entry) => {
+      if (!entry) void reloadLibrary();
+    });
   };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    const { status, price, currency, hours, openCritic, metacritic } = draft;
-    // A game keeps one critic score. Metacritic wins when both fields are filled in.
-    const keptOpenCritic = metacritic != null ? null : openCritic;
-    const criticScoreSource =
-      metacritic != null
-        ? "metacritic"
-        : keptOpenCritic == null
-          ? undefined
-          : identity?.criticScoreSource === "rawg"
-            ? "rawg"
-            : "opencritic";
-    await store(
-      {
-        status,
-        price: price ?? undefined,
-        currencyCode: (price != null && currency) || undefined,
-        ttbMedianMainH: hours ?? undefined,
-        ocScore: keptOpenCritic ?? undefined,
-        mcScore: metacritic ?? undefined,
-      },
-      {
-        ttbMedianMainH: hours ?? undefined,
-        ttbSource: hours == null ? undefined : hours === hoursToBeat(row) ? identity?.ttbSource : "manual",
-        ocScore: keptOpenCritic,
-        mcScore: metacritic,
-        criticScoreSource,
-      },
-    );
+    if (editing.appIdChanged && draft.appid.trim() && !parseAppId(draft.appid)) return setMessage(NO_APP_ID);
+    if (editing.appIdChanged && !identity) return setMessage("This entry is not linked to a game.");
+    try {
+      if (!(await editing.save())) {
+        showToast(`${title || "This game"} is no longer in your library, so nothing was saved.`);
+        return leave();
+      }
+    } catch (error) {
+      console.error("Save failed", error);
+      return setMessage("The game could not be saved. Try again.");
+    }
+    invalidateGameDetails(row.identityId);
+    void reloadLibrary();
     showToast(`${title || "Game"} saved.`);
     onClose();
   };
@@ -236,17 +211,28 @@ export default function GameEditor({ row, onClose }: EditorProps) {
     { name: "Metacritic score", task: lookUpMetacritic },
     { name: "HowLongToBeat hours", task: lookUpHours, off: !hltbOn && "off in Settings" },
     { name: "IGDB data", task: lookUpIgdb, off: !igdbOn && "off in Settings" },
-    { name: "Steam price", task: lookUpPrice, off: !isTauri ? "desktop app only" : !appid && "needs a Steam app ID" },
-    { name: "Steam playtime", task: syncSteam, off: !isTauri ? "desktop app only" : !appid && "needs a Steam app ID" },
+    { name: "Steam price", task: lookUpPrice, off: !isTauri ? "desktop app only" : !draft.appid.trim() && "needs a Steam app ID" },
+    { name: "Steam playtime", task: lookUpPlaytime, off: !isTauri ? "desktop app only" : !draft.appid.trim() && "needs a Steam app ID" },
   ];
+  const coverOffer = offer("cover");
   const context = [identity?.platform, row.account?.label, row.member?.name, ...(row.services ?? [])].filter(Boolean);
 
   return (
-    <Modal open title={`Edit ${title || "untitled game"}`} onClose={onClose}>
+    <Modal open title={`Edit ${title || "untitled game"}`} onClose={leave}>
       <form className="space-y-5" onSubmit={save}>
         {context.length ? <p className="text-sm">{[...new Set(context)].join(" · ")}</p> : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
+          <WithOffers
+            offers={{
+              Status: ["status", editing.statusOffer],
+              "Hours to beat": ["hours", offer("hours")],
+              "Price you paid": ["price", offer("price")],
+              "OpenCritic score": ["openCritic", offer("openCritic")],
+              "Metacritic score": ["metacritic", offer("metacritic")],
+            }}
+            onUse={takeFound}
+          >
           <Field label="Status">
             <select
               className="select"
@@ -276,6 +262,7 @@ export default function GameEditor({ row, onClose }: EditorProps) {
           </Field>
           <NumberField label="OpenCritic score" max={100} value={draft.openCritic} onChange={(openCritic) => patch({ openCritic })} />
           <NumberField label="Metacritic score" max={100} value={draft.metacritic} onChange={(metacritic) => patch({ metacritic })} />
+          </WithOffers>
         </div>
 
         <fieldset className="space-y-2">
@@ -294,6 +281,7 @@ export default function GameEditor({ row, onClose }: EditorProps) {
               </button>
             ))}
           </div>
+          {coverOffer ? <Offer says={coverOffer.says} onUse={() => takeFound("cover", coverOffer, "Cover")} /> : null}
         </fieldset>
 
         <div className="flex flex-wrap items-end gap-2">
@@ -302,14 +290,6 @@ export default function GameEditor({ row, onClose }: EditorProps) {
               <input className="input" value={appidInput} onChange={(event) => setAppidInput(event.target.value)} />
             </Field>
           </div>
-          <button
-            type="button"
-            className="btn-ghost"
-            disabled={busy != null || !appidInput.trim() || appidInput.trim() === String(appid ?? "")}
-            onClick={run("Steam app ID", saveAppId)}
-          >
-            Save app ID
-          </button>
         </div>
 
         <p role="status" className="min-h-6 text-sm">
@@ -320,7 +300,7 @@ export default function GameEditor({ row, onClose }: EditorProps) {
           <button type="submit" className="btn">
             Save
           </button>
-          <button type="button" className="btn-ghost" onClick={onClose}>
+          <button type="button" className="btn-ghost" onClick={leave}>
             Cancel
           </button>
           <button type="button" className="btn-ghost ml-auto !text-danger" onClick={remove}>

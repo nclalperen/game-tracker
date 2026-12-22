@@ -175,7 +175,9 @@ test("Steam price in Edit only fills the field, and Save keeps it", async ({ pag
     await page.getByRole("button", { name: "Edit Portal 2" }).click();
     await expect(dialog.getByLabel("Price you paid")).toHaveValue("1.99");
     await dialog.getByRole("button", { name: "Steam price", exact: true }).click();
-    await expect(dialog.getByRole("status")).toHaveText("Steam price filled in. Press Save to keep it.");
+    await expect(dialog.getByText("Steam says $1.43.")).toBeVisible();
+    await expect(dialog.getByLabel("Price you paid")).toHaveValue("1.99");
+    await dialog.getByRole("button", { name: "Use it" }).click();
     await expect(dialog.getByLabel("Price you paid")).toHaveValue("1.43");
     await expect(dialog.getByRole("combobox", { name: "Currency" })).toHaveValue("USD");
   };

@@ -158,6 +158,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   /** The last import: entries it added, and rows it left out. The other rows were there before. */
   const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
   const [autoStartEnrich, setAutoStartEnrich] = useState(true);
+  /** Whether the look-up of `pendingEnrichRows` starts by itself: the tick of the import that brought them. */
+  const [startPending, setStartPending] = useState(false);
+  /** Whether the games of the last import joined a look-up that was unfinished. */
+  const [joinedLookUp, setJoinedLookUp] = useState(false);
   const [steamId, setSteamId] = useState<string | null>(null);
   const [steamRegion, setSteamRegion] = useState("us");
   const [steamLanguage, setSteamLanguage] = useState("en");
@@ -179,6 +183,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const lastFile = useRef({ name: "", text: "" });
   /** Whether a file was loaded since the last click on "Import from Steam". */
   const fileChosenLast = useRef(false);
+  /** The rows that were given to the look-up last. */
+  const startedRows = useRef<EnrichRow[] | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   /** The step in which the last click began, for the second click of a double click. */
   const clickedStep = useRef<Step | null>(null);
@@ -214,14 +220,16 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       return;
     }
     setError(null);
-    if (snapshot.sessionId) {
+    // An import that is under way goes on where it was.
+    if (step === "map" || step === "review") return;
+    if (snapshot.sessionId || (isTauri && pendingEnrichRows.length)) {
       setStep("enrich");
     } else if (!rawRows.length) {
       setStep("source");
     }
-    // Not when the rows change: games from Steam replace those of a file, and go on to the review.
+    // Only when the window opens: a look-up that starts or ends moves nobody, and neither do games from Steam.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, snapshot.sessionId]);
+  }, [open]);
 
   // The library can change while the window is closed, so each visit to the review reads it again.
   // A layout effect, so that the old state is not even drawn once.
@@ -293,7 +301,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     setFieldMap({});
     setPicks(NO_PICKS);
     setPreview(null);
-    setPendingEnrichRows([]);
+    // Imported games whose look-up was not started stay ready, and the next import's games join them.
+    setStartPending(false);
     setAutoStartEnrich(true);
     setError(null);
     setStep("source");
@@ -686,16 +695,25 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         );
         return;
       }
-      setOutcome({ added: result.newEntries, notImported: result.notImported.length });
+      const ids = new Set(result.library.map(({ id }) => id));
+      // Without the desktop app no look-up can start, so there no games wait for one.
+      const ready = isTauri ? pendingEnrichRows : [];
+      setOutcome((before) => ({
+        added: result.newEntries + (ready.length ? before.added : 0),
+        notImported: result.notImported.length,
+      }));
       const identityById = new Map(result.identities.map((identity) => [identity.id, identity]));
-      setPendingEnrichRows(
-        result.library.map((item) => ({
+      setJoinedLookUp(false);
+      setPendingEnrichRows([
+        ...ready.filter(({ id }) => !ids.has(id)),
+        ...result.library.map((item) => ({
           id: item.id,
           identityId: item.identityId,
           title: identityById.get(item.identityId)?.title ?? "Untitled",
           appid: identityById.get(item.identityId)?.appid,
         })),
-      );
+      ]);
+      setStartPending(autoStartEnrich);
       if (onImported) {
         await onImported();
       }
@@ -712,10 +730,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Nothing to enrich.");
       return;
     }
-    if (snapshot.sessionId) {
-      setError("Enrichment already running. Pause or halt it first.");
-      return;
-    }
+    // The auto start asks again when the look-up begins, before these rows are cleared below.
+    if (startedRows.current === pendingEnrichRows) return;
+    startedRows.current = pendingEnrichRows;
+    setJoinedLookUp(Boolean(snapshot.sessionId));
     start(pendingEnrichRows);
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
@@ -875,9 +893,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             onUseFileValuesChange={setUseFileValues}
             leftOut={leftOut}
             onLeftOutChange={setLeftOut}
-            onBack={() => goBack("map")}
+            onBack={() => goBack(rawRows.length ? "map" : "source")}
             onImport={handleImport}
             importing={importing}
+            lookUpRuns={Boolean(snapshot.sessionId) && !snapshot.paused}
+            lookUpWaits={snapshot.waitsForReview}
             autoStart={autoStartEnrich}
             onAutoStartChange={setAutoStartEnrich}
           />
@@ -887,7 +907,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           <EnrichStep
             pendingRows={pendingEnrichRows}
             outcome={outcome}
-            autoStart={autoStartEnrich}
+            autoStart={startPending}
+            joinedLookUp={joinedLookUp}
             onStart={handleStartEnrichment}
             onClose={handleClose}
             onReset={resetWizard}
@@ -1173,6 +1194,8 @@ function ReviewStep({
   onBack,
   onImport,
   importing,
+  lookUpRuns,
+  lookUpWaits,
   autoStart,
   onAutoStartChange,
 }: {
@@ -1198,9 +1221,14 @@ function ReviewStep({
   onBack: () => void;
   onImport: () => void;
   importing: boolean;
+  lookUpRuns: boolean;
+  /** Whether the look-up of earlier games does nothing until the review is left. */
+  lookUpWaits: boolean;
   autoStart: boolean;
   onAutoStartChange: (value: boolean) => void;
 }) {
+  /** Whether there is room for the sentence about the look-up. Kept, so that nothing moves when it comes or goes. */
+  const [hasRoom] = useState(lookUpRuns);
   const unclear = new Set(merged.notImported.map((row) => row.id));
   const library = preview.library.filter((item) => !leftOut.has(item.id) && !unclear.has(item.id));
   const identityById = new Map(preview.identities.map((i) => [i.id, i] as const));
@@ -1216,6 +1244,13 @@ function ReviewStep({
 
   return (
     <div className="space-y-4">
+      {hasRoom ? (
+        <p role="status" className="text-sm text-zinc-600">
+          <span className={lookUpWaits ? "" : "invisible"}>
+            The look-up of your earlier games waits until you leave this review. Then it goes on by itself.
+          </span>
+        </p>
+      ) : null}
       {reading ? <ReadingNote reading={reading} onRead={onRead} disabled={importing} /> : null}
 
       <p className="text-sm text-zinc-600">
@@ -1382,6 +1417,7 @@ function EnrichStep({
   pendingRows,
   outcome,
   autoStart,
+  joinedLookUp,
   onStart,
   onClose,
   onReset,
@@ -1393,6 +1429,7 @@ function EnrichStep({
   pendingRows: EnrichRow[];
   outcome: { added: number; notImported: number };
   autoStart: boolean;
+  joinedLookUp: boolean;
   onStart: () => void;
   onClose: () => void;
   onReset: () => void;
@@ -1406,14 +1443,14 @@ function EnrichStep({
   const rowsRemaining = snapshot.queue.filter(
     (row) => row.status === "pending" || row.status === "paused" || row.status === "fetching",
   ).length;
-  const readyToStart = pendingRows.length > 0 && !hasSession;
+  const readyToStart = pendingRows.length > 0;
   const sessionActive = Boolean(snapshot.sessionId && !snapshot.finished);
 
   useEffect(() => {
-    if (autoStart && pendingRows.length && !hasSession && isTauri) {
+    if (autoStart && pendingRows.length && isTauri) {
       onStart();
     }
-  }, [autoStart, pendingRows.length, hasSession, onStart]);
+  }, [autoStart, pendingRows.length, onStart]);
 
   const handleHalt = () => {
     halt();
@@ -1434,7 +1471,7 @@ function EnrichStep({
             </span>
           )}
         </header>
-        {!hasSession && pendingRows.length > 0 && (
+        {pendingRows.length > 0 && (
           <p className="text-sm text-zinc-600">
             {describeImported(pendingRows.length, outcome.added)}
           </p>
@@ -1454,6 +1491,11 @@ function EnrichStep({
         {hasSession && snapshot.halted && (
           <p className="text-xs text-amber-600">
             Session halted. Resume here or from Settings when you are ready to finish.
+          </p>
+        )}
+        {hasSession && snapshot.paused && joinedLookUp && (
+          <p className="text-sm text-zinc-600">
+            The games of your last import wait with the others until you press "Resume".
           </p>
         )}
         {!hasSession && !pendingRows.length && (
@@ -1596,10 +1638,11 @@ function EnrichStep({
           type="button"
           className="btn-ghost"
           onClick={onReset}
-          disabled={sessionActive}
           title={
-            sessionActive
-              ? "Cancel or finish the running session before resetting."
+            pendingRows.length && isTauri
+              ? "Start a new import. The games that are ready for enrichment stay ready."
+              : sessionActive
+              ? "Start a new import. The look-up stays as it is."
               : "Reset the wizard to start a fresh import."
           }
         >

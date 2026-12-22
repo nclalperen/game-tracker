@@ -40,7 +40,7 @@ function computeSaleEndsInDays(iso?: string | null): string {
   const parsed = Date.parse(iso);
   if (Number.isNaN(parsed)) return "-";
   const diff = parsed - Date.now();
-  if (diff <= 0) return "Ends soon";
+  if (diff <= 0) return "-";
   const days = diff / (24 * 60 * 60 * 1000);
   return `${days.toFixed(days >= 2 ? 0 : 1)}d`;
 }
@@ -218,7 +218,7 @@ export default function WishlistPage(): JSX.Element {
         </div>
       ) : groups.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-zinc-200 bg-white p-6 text-sm text-zinc-500 shadow-sm">
-          No wishlisted games yet. Import from Steam or add favourites from Explore and Deals.
+          No wishlisted games yet. Import from Steam or add favourites from Explore.
         </div>
       ) : (
         <div
@@ -243,23 +243,7 @@ export default function WishlistPage(): JSX.Element {
             <tbody>
               {groups.map((group) => {
                 const deal = group.deal;
-                const currency = deal?.currency ?? group.items.find((item) => item.currency)?.currency ?? null;
-                const manualFinal = group.items
-                  .map((item) => item.final)
-                  .filter((value): value is number => value != null)
-                  .sort((a, b) => a - b)[0] ?? null;
-                const priceMinor = deal?.priceFinal ?? manualFinal;
-                const discountPercent =
-                  deal?.discountPercent ??
-                  group.items.find((item) => item.discountPercent != null)?.discountPercent ??
-                  null;
-                const saleEndISO = deal?.saleEndISO ?? group.items.find((item) => item.saleEndISO)?.saleEndISO ?? null;
-                const lastFetched =
-                  group.items
-                    .map((item) => item.lastFetchedISO)
-                    .filter((value): value is string => Boolean(value))
-                    .sort()
-                    .pop() ?? null;
+                const discountPercent = deal?.discountPercent ?? null;
                 const hasManual = group.items.some((item) => item.source !== WISHLIST_SOURCE_STEAM);
                 const storeUrl =
                   group.appid > 0 ? `https://store.steampowered.com/app/${group.appid}/` : null;
@@ -291,7 +275,7 @@ export default function WishlistPage(): JSX.Element {
                       </div>
                     </td>
                     <td className="px-4 py-3 align-top font-medium text-zinc-900">
-                      {formatPriceFromMinor(currency, priceMinor) ?? "-"}
+                      {formatPriceFromMinor(deal?.currency ?? null, deal?.priceFinal ?? null) ?? "-"}
                     </td>
                     <td className="px-4 py-3 align-top">
                       {discountPercent != null ? `-${discountPercent}%` : "—"}
@@ -301,8 +285,8 @@ export default function WishlistPage(): JSX.Element {
                         ? formatMoney(deal.valuePerHour, deal.currency)
                         : "—"}
                     </td>
-                    <td className="px-4 py-3 align-top">{formatDate(lastFetched)}</td>
-                    <td className="px-4 py-3 align-top">{computeSaleEndsInDays(saleEndISO)}</td>
+                    <td className="px-4 py-3 align-top">{formatDate(deal?.priceFetchedISO)}</td>
+                    <td className="px-4 py-3 align-top">{computeSaleEndsInDays(deal?.saleEndISO)}</td>
                     <td className="px-4 py-3 align-top text-right">
                       <div className="flex justify-end gap-2">
                         {storeUrl ? (

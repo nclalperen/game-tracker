@@ -11,6 +11,9 @@ export type Row = LibraryItem & {
   playedMinutes: number;
 };
 
+/** What the saved values of a game are read from. */
+export type SavedGame = LibraryItem & { identity?: Identity };
+
 /** Every entry for the same game, shown as one card. */
 export type GameGroup = {
   identityId: string;
@@ -110,11 +113,11 @@ export function groupRows(rows: Row[]): GameGroup[] {
   }));
 }
 
-export function hoursToBeat(row: Row): number | null {
+export function hoursToBeat(row: SavedGame): number | null {
   return row.identity?.ttbMedianMainH ?? row.ttbMedianMainH ?? null;
 }
 
-export function criticScores(row: Row): { openCritic: number | null; metacritic: number | null } {
+export function criticScores(row: SavedGame): { openCritic: number | null; metacritic: number | null } {
   return {
     openCritic: row.identity?.ocScore ?? row.ocScore ?? null,
     metacritic: row.identity?.mcScore ?? row.mcScore ?? null,
