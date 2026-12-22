@@ -184,10 +184,12 @@ type FinishPlanProps = {
   plan: FinishPlanState;
   /** Whether the game's usual length is known, to explain a missing plan. */
   lengthKnown: boolean;
+  /** Whether the game is already marked as finished. */
+  finished: boolean;
   onFinished: () => void;
 };
 
-export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
+export function FinishPlan({ plan, lengthKnown, finished, onFinished }: FinishPlanProps) {
   const { saved, preview, pace, changePace, save, toggleStep, remove, error } = plan;
   const titleRef = useRef<HTMLHeadingElement | null>(null);
   const steps = saved?.steps ?? preview;
@@ -207,7 +209,9 @@ export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
   if (saved) {
     title = `Your plan: ${saved.doneCount} of ${steps.length} ${steps.length === 1 ? "sitting" : "sittings"} done`;
     line = allDone
-      ? "That's the whole plan. Did you finish the game?"
+      ? finished
+        ? "That's the whole plan, and you've finished the game."
+        : "That's the whole plan. Did you finish the game?"
       : `The last sitting is planned for ${formatDay(steps[steps.length - 1]?.dateSuggestion) || "later"}.`;
   } else if (!steps.length) {
     title = "No plan yet";
@@ -292,7 +296,7 @@ export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
 
       {saved ? (
         <div className="flex flex-wrap gap-2">
-          {allDone ? (
+          {allDone && !finished ? (
             <button type="button" className="btn min-h-[44px] !bg-emerald-700 font-semibold" onClick={onFinished}>
               Mark as finished
             </button>

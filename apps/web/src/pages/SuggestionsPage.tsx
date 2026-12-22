@@ -325,6 +325,7 @@ export default function SuggestionsPage() {
             key={game.id}
             plan={plan}
             lengthKnown={!lead.signals.some((signal) => signal.reason.kind === "length-unknown")}
+            finished={game.item.status === "Beaten"}
             onFinished={() => void changeStatus([game], "Beaten")}
           />
           {alternatives.length > 0 ? (

@@ -270,3 +270,13 @@ test("Suggestions ranks a mixed library as it did before the Library used the sa
     ],
   ]);
 });
+
+test("a finished game with a fully ticked plan is not asked about again", async ({ page }) => {
+  await openSuggestions(page, [{ ...INSIDE, status: "Beaten" }], { plans: [savedPlan("in", [60, 60], 2)] });
+  await page.getByLabel("Include finished").check();
+  await expect(plan(page)).toContainText("2 of 2 sittings done");
+  await expect(plan(page)).toContainText("That's the whole plan, and you've finished the game.");
+  await expect(plan(page)).not.toContainText("Did you finish the game?");
+  await expect(plan(page).getByRole("button", { name: "Mark as finished" })).toHaveCount(0);
+  await expect(plan(page).getByRole("button", { name: "Start a new plan from today" })).toBeVisible();
+});
