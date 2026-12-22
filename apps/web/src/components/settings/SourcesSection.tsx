@@ -33,6 +33,8 @@ const FAILURES_TO_STOP = 5;
 const games = (count: number) => `${count} ${count === 1 ? "game" : "games"}`;
 const updatedFor = (what: string, count: number) => `Updated ${what} for ${games(count)}.`;
 const notUpdated = (count: number) => `${games(count)} ${count === 1 ? "was" : "were"} not updated`;
+/** For a source that answered, but had nothing new, and left some questions open. */
+const nothingToUpdate = (source: string, asked: number) => `Asked ${source} about ${games(asked)}: nothing needed updating.`;
 
 async function updatePlayTimes(onProgress: Progress): Promise<string> {
   const rows = await db.library.toArray();
@@ -54,14 +56,19 @@ async function updatePlayTimes(onProgress: Progress): Promise<string> {
   return `Finished. ${updatedFor("play times", updated)}`;
 }
 
-/** Every library game, then the wishlist games that are not in the library. */
-async function gamesToPrice(): Promise<{ appid?: number | null; libraryId?: string }[]> {
+/** Every library game with a Steam number, then the wishlist games that are not in the library. Each comes once, with all its copies. */
+async function gamesToPrice(): Promise<{ appid: number; libraryIds: string[] }[]> {
   const rows = await db.library.toArray();
   const identities = await db.identities.bulkGet(rows.map((row) => row.identityId));
-  const owned = rows.map((row, index) => ({ appid: identities[index]?.appid, libraryId: row.id }));
-  const ownedAppIds = new Set(owned.map((game) => game.appid));
-  const wished = new Set((await db.wishlists.toArray()).map((item) => item.appid));
-  return [...owned, ...[...wished].filter((appid) => appid > 0 && !ownedAppIds.has(appid)).map((appid) => ({ appid }))];
+  const copies = new Map<number, string[]>();
+  rows.forEach((row, index) => {
+    const appid = identities[index]?.appid;
+    if (appid) copies.set(appid, [...(copies.get(appid) ?? []), row.id]);
+  });
+  for (const { appid } of await db.wishlists.toArray()) {
+    if (appid > 0 && !copies.has(appid)) copies.set(appid, []);
+  }
+  return Array.from(copies, ([appid, libraryIds]) => ({ appid, libraryIds }));
 }
 
 /** Removes what is saved about a price that Steam no longer has. Returns whether there was anything. */
@@ -75,13 +82,13 @@ async function removeSteamPrice(appid: number): Promise<boolean> {
 
 async function updatePrices(onProgress: Progress): Promise<string> {
   const toPrice = await gamesToPrice();
+  let answered = 0;
   let updated = 0;
   let failed = 0;
   let failedInARow = 0;
   let notAsked = 0;
   let regionChanged = 0;
-  for (const [index, { appid, libraryId }] of toPrice.entries()) {
-    if (!appid) continue;
+  for (const [index, { appid, libraryIds }] of toPrice.entries()) {
     if (failedInARow === FAILURES_TO_STOP) {
       notAsked++;
       continue;
@@ -108,9 +115,10 @@ async function updatePrices(onProgress: Progress): Promise<string> {
         });
         // A game that is only on the wishlist keeps its price there. Without a row of its own
         // it leaves Deals when it leaves the wishlist.
-        if (libraryId || (await getSteamPriceRow(appid))) await upsertSteamPriceRow({ appid, ...amounts });
-        if (libraryId) await fillMissingPrice(libraryId, final / 100, currency);
+        if (libraryIds.length || (await getSteamPriceRow(appid))) await upsertSteamPriceRow({ appid, ...amounts });
+        for (const id of libraryIds) await fillMissingPrice(id, final / 100, currency);
       });
+      answered++;
       failedInARow = 0;
       if (!saved) regionChanged++;
       else if (changed) updated++;
@@ -122,7 +130,14 @@ async function updatePrices(onProgress: Progress): Promise<string> {
   }
   if (updated) notifyWishlistChanged();
   const unreachable = "Steam could not be reached. Check your internet connection and try again.";
-  if (failed && !updated) throw new Error(unreachable);
+  if (failed && !answered) throw new Error(unreachable);
+  if (failed && !updated && !regionChanged) {
+    const nothing = nothingToUpdate("Steam", answered + failed);
+    if (notAsked) {
+      throw new Error(`Stopped. ${nothing} ${notUpdated(failed + notAsked)}, because Steam stopped answering. Check your internet connection and try again.`);
+    }
+    return `Finished. ${nothing} Steam did not answer for ${games(failed)}. Try again later.`;
+  }
   const result = [updatedFor("prices", updated)];
   if (regionChanged) result.push(`${notUpdated(regionChanged)}, because the region was changed meanwhile.`);
   if (notAsked) {
@@ -134,46 +149,52 @@ async function updatePrices(onProgress: Progress): Promise<string> {
 }
 
 /** Saves an OpenCritic score by the rule of the import look-up: a Metacritic score stays. Returns whether it was saved. */
-async function saveOpenCriticScore(libraryId: string, score: number): Promise<boolean> {
+async function saveOpenCriticScore(identityId: string, score: number): Promise<boolean> {
   return db.transaction("rw", db.library, db.identities, async () => {
-    const game = await gameWithoutMetacritic(libraryId);
+    const game = await gameWithoutMetacritic(identityId);
     if (!game) return false;
     const ocScore = Math.round(score);
-    await db.identities.update(game.id, { ocScore, criticScoreSource: "opencritic" });
-    await db.library.update(libraryId, { ocScore });
+    await db.identities.update(identityId, { ocScore, criticScoreSource: "opencritic" });
+    for (const id of game.libraryIds) await db.library.update(id, { ocScore });
     return true;
   });
 }
 
-async function gameWithoutMetacritic(libraryId: string) {
-  const row = await db.library.get(libraryId);
-  const identity = row && (await db.identities.get(row.identityId));
-  return identity && (identity.mcScore ?? row.mcScore) == null ? identity : null;
+/** The game's title and those of its copies that have no Metacritic score, or null if there are none. */
+async function gameWithoutMetacritic(identityId: string): Promise<{ title: string; libraryIds: string[] } | null> {
+  const identity = await db.identities.get(identityId);
+  if (!identity || identity.mcScore != null) return null;
+  const copies = await db.library.where("identityId").equals(identityId).toArray();
+  const libraryIds = copies.filter((row) => row.mcScore == null).map((row) => row.id);
+  return libraryIds.length ? { title: identity.title, libraryIds } : null;
 }
 
 async function updateCriticScores(onProgress: Progress): Promise<string> {
   if (!(await getKeyStatuses()).opencritic.set) throw new MissingKeyError("opencritic");
-  const rows = await db.library.toArray();
+  // One question per game, however many members own it.
+  const identityIds = [...new Set((await db.library.toArray()).map((row) => row.identityId))];
+  let answered = 0;
   let updated = 0;
   let failed = 0;
   let failedInARow = 0;
   let notAsked = 0;
   let refused = false;
-  for (const [index, row] of rows.entries()) {
+  for (const [index, identityId] of identityIds.entries()) {
     try {
-      const game = await gameWithoutMetacritic(row.id);
+      const game = await gameWithoutMetacritic(identityId);
       if (!game?.title) continue;
       if (refused || failedInARow === FAILURES_TO_STOP) {
         notAsked++;
         continue;
       }
-      onProgress(index + 1, rows.length);
+      onProgress(index + 1, identityIds.length);
       const score = await fetchOpenCriticScore(game.title);
+      answered++;
       failedInARow = 0;
       if (score == null) continue;
       // The import review shows scores too.
       while (isImportReviewOpen()) await importReviewLeft();
-      if (await saveOpenCriticScore(row.id, score)) updated++;
+      if (await saveOpenCriticScore(identityId, score)) updated++;
     } catch (error) {
       if (isMissingKeyError(error)) throw new MissingKeyError("opencritic");
       failed++;
@@ -181,7 +202,7 @@ async function updateCriticScores(onProgress: Progress): Promise<string> {
         refused = true;
         continue;
       }
-      console.error("OpenCritic update failed for", row.id, error);
+      console.error("OpenCritic update failed for", identityId, error);
       failedInARow++;
     }
   }
@@ -191,7 +212,14 @@ async function updateCriticScores(onProgress: Progress): Promise<string> {
     throw new Error(`OpenCritic refused your key, so the update stopped.${counts} Check the key in Keys and data.`);
   }
   const unreachable = "OpenCritic could not be reached. Check your key and connection.";
-  if (failed && !updated) throw new Error(unreachable);
+  if (failed && !answered) throw new Error(unreachable);
+  if (failed && !updated) {
+    const nothing = nothingToUpdate("OpenCritic", answered + failed);
+    if (notAsked) {
+      throw new Error(`Stopped. ${nothing} ${notUpdated(failed + notAsked)}, because OpenCritic stopped answering. Check your key and connection.`);
+    }
+    return `Finished. ${nothing} OpenCritic did not answer for ${games(failed)}. Try again later.`;
+  }
   if (notAsked) throw new Error(`Stopped. ${done} ${notUpdated(failed + notAsked)}, because ${unreachable}`);
   if (failed) return `Finished. ${done} ${notUpdated(failed)}, because OpenCritic did not answer. Try again later.`;
   return `Finished. ${done}`;

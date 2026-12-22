@@ -298,3 +298,61 @@ for (const [region, kept] of [["eu", false], ["us", true]] as const) {
     expect((await start()).steamPrices).toEqual(before.steamPrices);
   });
 }
+
+/** What each button says, for games answered with "nothing new" (n) or not at all (f). */
+for (const [button, source, stopped] of [
+  ["Update Steam prices", "Steam", "Check your internet connection and try again."],
+  ["Update critic scores", "OpenCritic", "Check your key and connection."],
+] as const) {
+  for (const [answers, tone, message] of [
+    ["nnnnnfnnnnnn", "status", `Finished. Asked ${source} about 12 games: nothing needed updating. ${source} did not answer for 1 game. Try again later.`],
+    ["nnnnffffffff", "alert", `Stopped. Asked ${source} about 9 games: nothing needed updating. 8 games were not updated, because ${source} stopped answering. ${stopped}`],
+    ["ffffffffffff", "alert", `${source} could not be reached. ${stopped}`],
+  ] as const) {
+    test(`${button} says what happened for ${answers}`, async ({ page }) => {
+      await page.addInitScript((answers) => {
+        const key = { set: true, hint: null, source: "store" };
+        let turn = 0;
+        Object.assign(window, {
+          __TAURI_INTERNALS__: {
+            transformCallback: () => 0,
+            invoke: async (command: string) => {
+              if (command.startsWith("plugin:")) return null;
+              if (command === "secrets_status") return { rawg: key, steam: key, opencritic: key };
+              if (command !== "steam_get_price" && command !== "get_opencritic_score") throw `${command} is not mocked`;
+              if (answers[turn++] === "f") throw "error sending request";
+              return null;
+            },
+          },
+        });
+      }, answers);
+      await openEmptyApp(page);
+      await putRows(page, paidGames(12));
+      if (source === "OpenCritic") await updateCriticScores(page);
+      else await press(page, button);
+      await expect(page.getByRole(tone)).toHaveText(message);
+    });
+  }
+}
+
+test("a game that two members own is asked about once and counts once", async ({ page }) => {
+  await mockDesktop(page, { otherwise: 500, openCritic: 85 });
+  await openEmptyApp(page);
+  const { identities, library } = paidGames(2);
+  const copy = { id: "copy", identityId: "game-1", memberId: "two", status: "Owned" };
+  await putRows(page, { identities, library: [...library, copy] });
+
+  await press(page, "Update Steam prices");
+  await expect(page.getByRole("status")).toHaveText("Finished. Updated prices for 2 games.");
+  expect(await asked(page)).toHaveLength(2);
+  // Each copy keeps what was paid for it, and the one without a price gets today's.
+  expect((await paid(page)).sort()).toEqual([
+    ["copy", 5, 5, "USD"], ["game-1", 12.5, 12.5, "USD"], ["game-2", 12.5, 12.5, "USD"],
+  ]);
+
+  await page.reload();
+  await updateCriticScores(page);
+  await expect(page.getByRole("status")).toHaveText("Finished. Updated critic scores for 2 games.");
+  expect(await asked(page)).toEqual(["Zzyx 1", "Zzyx 2"]);
+  expect((await dumpStores(page)).library.map((row) => row.ocScore)).toEqual([85, 85, 85]);
+});
