@@ -1,3 +1,4 @@
+import { getRawgKey, MissingKeyError } from "@/state/apiKeys";
 import { isVendorEnabled } from "@/state/vendorFlags";
 
 const BASE_URL = "https://api.rawg.io/api";
@@ -5,7 +6,6 @@ const DEFAULT_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const LIST_TTL_MS = 60 * 60 * 1000; // 1 hour
 const SUGGESTED_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const REQUEST_INTERVAL_MS = 1000; // 1 req / sec
-const API_KEY = import.meta.env.VITE_RAWG_KEY as string | undefined;
 
 type CacheEntry<T> = { value: T; expires: number };
 
@@ -49,8 +49,9 @@ async function fetchJson<T>(
   if (!isVendorEnabled("rawg")) {
     throw new Error("RAWG integration disabled in Settings.");
   }
-  if (!API_KEY) {
-    throw new Error("RAWG API key (VITE_RAWG_KEY) is not configured.");
+  const apiKey = await getRawgKey();
+  if (!apiKey) {
+    throw new MissingKeyError("rawg");
   }
 
   const searchParams = new URLSearchParams();
@@ -58,7 +59,6 @@ async function fetchJson<T>(
     if (value === undefined) continue;
     searchParams.set(key, String(value));
   }
-  searchParams.set("key", API_KEY);
 
   const cacheKey = buildKey(path, searchParams);
   const bucketCache = caches[bucket];
@@ -69,15 +69,32 @@ async function fetchJson<T>(
     return cached.value as T;
   }
 
+  searchParams.set("key", apiKey);
   const url = `${BASE_URL}${path}?${searchParams.toString()}`;
   await applyRateLimit();
   const resp = await fetch(url, { cache: "no-store" });
+  if (resp.status === 401) {
+    throw new Error("RAWG didn't accept your key. Check it in Settings, under Keys and data.");
+  }
   if (!resp.ok) {
     throw new Error(`RAWG request failed (${resp.status})`);
   }
   const json = (await resp.json()) as T;
   bucketCache.set(cacheKey, { value: json, expires: now + ttl });
   return json;
+}
+
+/** Ask RAWG whether it accepts a key. "unknown" means RAWG could not be reached. */
+export async function checkRawgKey(key: string): Promise<"accepted" | "rejected" | "unknown"> {
+  try {
+    const resp = await fetch(`${BASE_URL}/games?${new URLSearchParams({ page_size: "1", key })}`, {
+      cache: "no-store",
+    });
+    if (resp.ok) return "accepted";
+    return resp.status === 401 ? "rejected" : "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 export async function searchByTitle(
