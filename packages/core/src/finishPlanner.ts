@@ -20,11 +20,11 @@ export type PlannerOptions = {
 export const DEFAULT_SITTING_MINUTES = 60;
 export const MIN_SITTING_MINUTES = 20;
 export const MAX_SITTING_MINUTES = 180;
+/** Plans saved by older versions can hold sittings longer than this; new ones never do. */
+export const MARATHON_MINUTES = 210;
 
 const MINUTES_PER_HOUR = 60;
 const DEFAULT_DAYS_BETWEEN = 2;
-/** A leftover this small is added to the last sitting instead of getting its own. */
-const MAX_LEFTOVER_MINUTES = 30;
 /** Guard against bad length data; 1,000 sittings is already years of play. */
 const MAX_STEPS = 1000;
 
@@ -66,7 +66,7 @@ export function sittingMinutes(modalMinutes?: number | null): number {
   return Math.min(MAX_SITTING_MINUTES, Math.max(MIN_SITTING_MINUTES, Math.round(modalMinutes)));
 }
 
-/** Splits the time left into sittings of one length; only the last one differs. */
+/** Splits the time left into sittings of one length; only the last one can be shorter. */
 export function splitIntoSittings(totalMinutes: number, sitting: number): number[] {
   if (!(totalMinutes > 0) || !(sitting > 0)) return [];
   const full = Math.floor(totalMinutes / sitting);
@@ -76,13 +76,7 @@ export function splitIntoSittings(totalMinutes: number, sitting: number): number
   if (full >= MAX_STEPS) return sittings;
 
   const leftover = totalMinutes - full * sitting;
-  if (leftover > 0) {
-    if (leftover <= Math.min(MAX_LEFTOVER_MINUTES, sitting / 3)) {
-      sittings[full - 1] += leftover;
-    } else {
-      sittings.push(leftover);
-    }
-  }
+  if (leftover > 0) sittings.push(leftover);
   return sittings;
 }
 

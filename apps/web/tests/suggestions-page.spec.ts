@@ -12,6 +12,8 @@ const LIBRARY: Game[] = [
 const topPick = (page: Page) => page.getByRole("region", { name: "Top pick" });
 const others = (page: Page) => page.getByRole("region", { name: "Other good picks" }).getByRole("button");
 const plan = (page: Page) => page.getByRole("region", { name: "Finish plan" });
+const plans = (page: Page) => page.getByRole("region", { name: "Saved plans" });
+const lead = (page: Page, title: string) => topPick(page).getByRole("heading", { name: title });
 const leftOut = (page: Page) => page.getByRole("region", { name: "Left out" });
 
 test("suggests a game with a reason in a plain browser, without the network", async ({ page, context }) => {
@@ -24,12 +26,12 @@ test("suggests a game with a reason in a plain browser, without the network", as
   await expect(topPick(page).getByRole("heading", { name: "Current Game" })).toBeVisible();
   await context.setOffline(true);
 
-  await expect(topPick(page)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h.");
+  await expect(topPick(page)).toContainText("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h, the last one shorter.");
   await expect(others(page)).toHaveCount(2);
   await expect(others(page).nth(0)).toContainText("You haven't started it. It takes about 2 h: 2 sittings of 1 h.");
   await expect(others(page).nth(1)).toContainText("Long Backlog");
   await page.getByRole("button", { name: "2 h", exact: true }).click();
-  await expect(topPick(page)).toContainText("2 sittings of 2 h");
+  await expect(topPick(page)).toContainText("2 sittings of 2 h, the last one shorter.");
   await expect(page.getByText("Ask an AI")).toHaveCount(0);
   expect(outside).toEqual([]);
 });
@@ -63,7 +65,7 @@ test("plans long games as many normal sittings", async ({ page }) => {
   await expect(plan(page)).toContainText("100 sittings to finish");
   await expect(plan(page).getByRole("listitem")).toHaveCount(5);
   await expect(plan(page).getByRole("listitem").first()).toContainText("1 h");
-  await expect(plan(page)).toContainText("Then 95 more like these.");
+  await expect(plan(page)).toContainText("Then 95 more of 1 h.");
   await expect(plan(page)).toContainText(/At 3 a week you'd finish around .*, in about 8 months\./);
 
   await page.getByRole("button", { name: "3 h", exact: true }).click();
@@ -103,7 +105,7 @@ test("saves a plan, ticks it off and finishes the game", async ({ page }) => {
     await plan(page).getByLabel(`Sitting ${n}`).click();
     await expect(plan(page)).toContainText(`${n} of 4 sittings done`);
   }
-  await expect(plan(page)).not.toContainText("more like these");
+  await expect(plan(page)).not.toContainText(/Then .* more/);
   await plan(page).getByLabel("Sitting 4").click();
   await expect(plan(page)).toContainText("3 of 4 sittings done");
   await plan(page).getByLabel("Sitting 4").click();
@@ -162,4 +164,109 @@ test("explains an empty library and one with nothing left", async ({ page }) => 
   await expect(page.getByText("Your library is empty.")).toBeVisible();
   await openSuggestions(page, [{ id: "done", title: "Done", status: "Beaten" }]);
   await expect(page.getByText("There's nothing left to suggest.")).toBeVisible();
+});
+
+test("a started plan can be found again after a new time, a reload and Not now", async ({ page }) => {
+  await openSuggestions(page, LIBRARY);
+  await others(page).filter({ hasText: "Long Backlog" }).click();
+  await page.getByRole("button", { name: "Save this plan" }).click();
+  await plan(page).getByLabel("Sitting 1").check();
+  await expect(plans(page)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "3 h", exact: true }).click();
+  await expect(lead(page, "Long Backlog")).toBeVisible();
+  await expect(plan(page)).toContainText("Your plan: 1 of 60 sittings done");
+
+  await page.reload();
+  await expect(lead(page, "Current Game")).toBeVisible();
+  await plans(page).getByRole("button", { name: "Long Backlog 1 of 60 sittings done" }).click();
+  await expect(lead(page, "Long Backlog")).toBeFocused();
+  await expect(plan(page)).toContainText("Your plan: 1 of 60 sittings done");
+
+  await page.getByRole("button", { name: "Not now, show another" }).click();
+  await expect(lead(page, "Current Game")).toBeVisible();
+  await plans(page).getByRole("button", { name: /Long Backlog/ }).click();
+  await expect(lead(page, "Long Backlog")).toBeVisible();
+});
+
+test("the game someone picked stays when the time changes", async ({ page }) => {
+  await openSuggestions(page, LIBRARY);
+  await others(page).filter({ hasText: "Long Backlog" }).click();
+  for (const time of ["30 min", "3 h"]) {
+    await page.getByRole("button", { name: time, exact: true }).click();
+    await expect(lead(page, "Long Backlog")).toBeVisible();
+  }
+});
+
+const savedPlan = (id: string, minutes: number[], done = 0) => ({
+  identityId: `id-${id}`,
+  createdAtISO: "2026-01-05T20:00:00.000Z",
+  updatedAtISO: "2026-01-05T20:00:00.000Z",
+  doneCount: done,
+  steps: minutes.map((value, n) => ({ minutes: value, done: n < done, dateSuggestion: "2026-01-05T20:00:00.000Z" })),
+});
+
+test("a plan is reachable for a game that isn't suggested, but not once it is complete", async ({ page }) => {
+  await openSuggestions(page, LIBRARY, {
+    plans: [savedPlan("dropped", [60, 60], 1), savedPlan("short", [60, 60], 2)],
+  });
+  await expect(plans(page).getByRole("button")).toHaveCount(1);
+  await plans(page).getByRole("button", { name: /Abandoned Epic/ }).click();
+  await expect(lead(page, "Abandoned Epic")).toBeVisible();
+  await expect(plan(page)).toContainText("Your plan: 1 of 2 sittings done");
+});
+
+test("a plan with marathon sittings offers a new one and is not changed by itself", async ({ page }) => {
+  await openSuggestions(page, [{ id: "epic", title: "Epic", status: "Playing", hoursToBeat: 103 }], {
+    plans: [savedPlan("epic", new Array(12).fill(515))],
+  });
+  await expect(plan(page)).toContainText("longer than three and a half hours");
+  await page.reload();
+  await expect(plan(page)).toContainText("0 of 12 sittings done");
+  await expect(plan(page).getByRole("listitem").first()).toContainText("8 h 35 min");
+
+  await page.getByRole("button", { name: "Start a new plan from today" }).click();
+  await expect(plan(page)).toContainText("0 of 103 sittings done");
+  await expect(plan(page)).not.toContainText("longer than three and a half hours");
+});
+
+test("a marathon plan offers a new one even when the game's length is unknown", async ({ page }) => {
+  await openSuggestions(page, [{ id: "epic", title: "Epic", status: "Playing" }], {
+    plans: [savedPlan("epic", [300, 300], 1)],
+  });
+  await page.getByRole("button", { name: "Start a new plan from today" }).click();
+  await expect(plan(page)).toContainText("1 of 6 sittings done");
+});
+
+test("a new plan counts the sittings already ticked", async ({ page }) => {
+  await openSuggestions(page, [{ id: "g", title: "Fresh", status: "Backlog", hoursToBeat: 3.5 }]);
+  await expect(topPick(page)).toContainText("You haven't started it.");
+  await page.getByRole("button", { name: "Save this plan" }).click();
+  for (const n of [1, 2]) await plan(page).getByLabel(`Sitting ${n}`).check();
+  await expect(topPick(page)).toContainText("You've started it and have about 1.5 h left");
+
+  await page.getByRole("button", { name: "30 min", exact: true }).click();
+  await page.getByRole("button", { name: "Start a new plan from today" }).click();
+  await expect(plan(page)).toContainText("Your plan: 2 of 5 sittings done");
+  await page.reload();
+  await expect(plan(page)).toContainText("Your plan: 2 of 5 sittings done");
+  await expect(topPick(page)).toContainText("You've started it and have about 1.5 h left: 3 sittings of 30 min.");
+});
+
+test("a game of unknown length leads only when nothing else is left", async ({ page }) => {
+  await openSuggestions(page, [
+    { id: "unknown", title: "No Length", status: "Playing", critic: 95, daysAgo: 1 },
+    { id: "poor", title: "Known Length", status: "Backlog", critic: 40, hoursToBeat: 90 },
+  ]);
+  await expect(lead(page, "Known Length")).toBeVisible();
+  await page.getByRole("button", { name: "Not now, show another" }).click();
+  await expect(lead(page, "No Length")).toBeVisible();
+  await expect(plan(page)).toContainText("We don't know how long this game takes, so we can't plan it.");
+});
+
+test("no sitting is longer than the time chosen", async ({ page }) => {
+  await openSuggestions(page, [{ id: "g", title: "Evening Game", status: "Backlog", hoursToBeat: 3.5 }]);
+  await page.getByRole("button", { name: "3 h", exact: true }).click();
+  await expect(topPick(page)).toContainText("2 sittings of 3 h, the last one shorter.");
+  await expect(plan(page).getByRole("listitem")).toContainText(["3 h", "30 min"]);
 });

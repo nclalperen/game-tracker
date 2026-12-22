@@ -1,9 +1,10 @@
 import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
 import { formatHours, formatMinutes, pricePerHour, type LibraryItem, type Status } from "@tracker/core";
-import { FinishPlan, useFinishPlan } from "@/ally/FinishPlan";
+import { FinishPlan, loadPlans, useFinishPlan } from "@/ally/FinishPlan";
+import { pickGame, withPlans } from "@/ally/playNext";
 import { useAvailableMinutes } from "@/ally/TimePicker";
 import GameCover from "@/components/GameCover";
-import { db, type SessionEntry } from "@/db";
+import { db, type PlanRow, type SessionEntry } from "@/db";
 import { useVendorFlag } from "@/state/vendorFlags";
 import { showToast } from "@/ui/dialogs";
 import Icon from "@/ui/Icon";
@@ -240,6 +241,15 @@ export default function GameDetails({
   const { state, retry } = useGameDetails(identityId, { rawgEnabled, metacriticEnabled });
   const sessions = useSessions(identityId);
   const [minutes] = useAvailableMinutes();
+  const [plans, setPlans] = useState<PlanRow[] | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadPlans().then((rows) => !cancelled && setPlans(rows));
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (state.status === "ready") markGameDetailsOpened(identityId);
@@ -254,8 +264,29 @@ export default function GameDetails({
     sessions.reduce((sum, session) => sum + (session.durationMs ?? 0) / 60_000, 0),
   );
   const finished = entry?.status === "Beaten" || entry?.status === "Abandoned";
-  const minutesLeft = total && !finished ? Math.max(0, total * 60 - playedMinutes) : null;
-  const plan = useFinishPlan(identityId, minutesLeft, minutes);
+  // Rated the way Suggestions does it, so both pages plan the same time left.
+  const game = data && entry && !finished ? { id: entry.id, title: data.identity.title, item: entry } : null;
+  const pick = game
+    ? pickGame(
+        withPlans(
+          {
+            candidates: [{ id: game.id, status: game.item.status, hoursToBeat: total, playedMinutes }],
+            gameById: new Map([[game.id, game]]),
+          },
+          plans ?? [],
+        ),
+        identityId,
+        // Only the time left is used here, and that does not depend on the date.
+        { now: 0, sittingMinutes: minutes },
+      )
+    : null;
+  const plan = useFinishPlan({
+    identityId,
+    pick,
+    sittingMinutes: minutes,
+    plans: plans ?? [],
+    onChange: (update) => setPlans((rows) => update(rows ?? [])),
+  });
 
   if (state.status === "error") {
     return (
@@ -277,7 +308,9 @@ export default function GameDetails({
   const steamPrice = data.steamPrice;
   // Playtime only shows that a game was played once, not that it is on this computer.
   const installed = Boolean(entry?.installed || entry?.installDir || entry?.installPath);
-  const canPlan = Boolean(entry) && !finished && (plan.saved != null || plan.preview.length > 0);
+  // Past its usual length a game has no time left to plan, unless a plan was already saved.
+  const canPlan =
+    Boolean(entry) && !finished && (plan.saved != null || (plan.preview.length > 0 && pick?.group !== "play-again"));
 
   return (
     <div className="flex flex-col gap-6">
@@ -318,9 +351,10 @@ export default function GameDetails({
           <FinishPlan
             key={identityId}
             plan={plan}
+            lengthKnown={total != null}
             onFinished={() => void changeStatus(entry, "Beaten").then(() => showToast("Marked as beaten."))}
           />
-          {plan.ready && !plan.saved ? (
+          {plans && !plan.saved ? (
             <button type="button" className="btn-ghost self-start" onClick={() => void plan.save()}>
               Use this plan
             </button>

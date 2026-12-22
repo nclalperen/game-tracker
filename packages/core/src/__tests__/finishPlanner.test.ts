@@ -69,26 +69,26 @@ describe("planSessions", () => {
 
   it("keeps the usual session for 100 h left", () => {
     const minutes = minutesOf(100, 45);
-    expect(minutes).toHaveLength(133);
+    expect(minutes).toHaveLength(134);
     expect(minutes.slice(0, -1).every((value) => value === 45)).toBe(true);
-    expect(minutes[132]).toBe(60);
+    expect(minutes[133]).toBe(15);
     expect(minutes.reduce((sum, value) => sum + value, 0)).toBe(100 * 60);
   });
 
-  it("adds a small leftover to the last sitting and gives a larger one its own", () => {
-    expect(minutesOf(1.25, 60)).toEqual([75]);
+  it("gives a leftover its own sitting, however small", () => {
+    expect(minutesOf(1.25, 60)).toEqual([60, 15]);
     expect(minutesOf(1.5, 60)).toEqual([60, 30]);
-    expect(minutesOf(3.5, 180)).toEqual([210]);
+    expect(minutesOf(3.5, 180)).toEqual([180, 30]);
     expect(minutesOf(4, 180)).toEqual([180, 60]);
   });
 
-  it("covers all the time left and never plans a marathon", () => {
+  it("covers all the time left and never plans a sitting longer than the time chosen", () => {
     for (const hours of [0.1, 0.5, 1, 3.3, 7.75, 20, 60, 100, 250]) {
       for (const modal of [0, 1, 20, 38, 45, 60, 90, 180, 700]) {
         const plan = planSessions(hours, modal);
         const total = plan.steps.reduce((sum, step) => sum + step.minutes, 0);
         expect(total).toBe(plan.totalMinutes);
-        expect(Math.max(...plan.steps.map((step) => step.minutes))).toBeLessThanOrEqual(210);
+        expect(Math.max(...plan.steps.map((step) => step.minutes))).toBeLessThanOrEqual(sittingMinutes(modal));
       }
     }
   });

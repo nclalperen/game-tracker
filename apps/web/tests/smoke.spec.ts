@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { openSuggestions } from "./suggestions-library";
 
 const PIXEL = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -62,7 +63,7 @@ const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
 test("every page opens from the navigation", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   const nav = page.getByRole("navigation", { name: "Main" });
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 
@@ -74,6 +75,7 @@ test("every page opens from the navigation", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: /deals/i })).toBeVisible();
   await nav.getByRole("link", { name: "Suggestions" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "What should I play next?" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Top pick" })).toBeVisible();
   await nav.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: /settings/i }).first()).toBeVisible();
 });
@@ -121,6 +123,27 @@ test("a game opens with its local data when RAWG is missing", async ({ page }) =
   await details.getByRole("button", { name: "Use this plan" }).click();
   await details.getByRole("checkbox", { name: /^Sitting 1 / }).check();
   await expect(details.getByRole("heading", { name: /^Your plan: 1 of \d+ sittings done$/ })).toBeVisible();
+});
+
+test("the details and Suggestions share one plan, and ticked sittings count as played", async ({ page }) => {
+  await openSuggestions(page, [
+    { id: "fresh", title: "Fresh", status: "Backlog", hoursToBeat: 3.5 },
+    { id: "past", title: "Past Length", status: "Backlog", hoursToBeat: 2, playedMinutes: 300 },
+  ]);
+  await page.goto("/");
+  const details = await openGame(page, "Fresh");
+  await expect(details.getByText("4 sittings to finish")).toBeVisible();
+  await details.getByRole("button", { name: "Use this plan" }).click();
+  for (const n of [1, 2]) await details.getByRole("checkbox", { name: new RegExp(`^Sitting ${n} `) }).check();
+  await details.getByRole("button", { name: "Start a new plan from today" }).click();
+  await expect(details.getByText("Your plan: 2 of 4 sittings done")).toBeVisible();
+
+  const past = await openGame(page, "Past Length");
+  await expect(past.getByText("Past the usual length")).toBeVisible();
+  await expect(past.getByRole("region", { name: "Finish plan" })).toHaveCount(0);
+
+  await page.goto("/suggestions");
+  await expect(page.getByRole("region", { name: "Finish plan" })).toContainText("Your plan: 2 of 4 sittings done");
 });
 
 test("the status changes from the details and moves the game to its shelf", async ({ page }) => {
@@ -359,4 +382,48 @@ test.describe("on a phone", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     });
   }
+
+  test("a wishlist with games keeps its table in a scroll box", async ({ page }) => {
+    await page.goto("/wishlist");
+    await expect(page.getByText("No wishlisted games yet.")).toBeVisible();
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("game-tracker");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction("wishlists", "readwrite");
+      for (const [appid, title] of [[990001, "First Test Game"], [990002, "Second Test Game"]] as const) {
+        tx.objectStore("wishlists").put({
+          appid,
+          title,
+          addedAtISO: "2026-01-02T03:04:05.000Z",
+          source: "user",
+          currency: "EUR",
+          initial: 1999,
+          final: 999,
+          discountPercent: 50,
+          lastFetchedISO: "2026-01-02T03:04:05.000Z",
+        });
+      }
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    });
+    await page.reload();
+    await expect(page.getByRole("row")).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    const actions = page.getByRole("columnheader", { name: "Actions" });
+    await expect(actions).not.toBeInViewport();
+    await page.getByRole("region", { name: "Wishlist games" }).hover();
+    await page.mouse.wheel(1000, 0);
+    // Scrolling stops on whole pixels, so a fraction of the last column can stay hidden.
+    await expect(actions).toBeInViewport({ ratio: 0.99 });
+    await page.getByRole("row", { name: /First Test Game/ }).getByRole("button", { name: "Remove manual" }).click();
+    await expect(page.getByRole("row")).toHaveCount(2);
+    expect(await page.evaluate(() => window.scrollX)).toBe(0);
+  });
 });

@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   describeLeftOut,
+  describeMoreSittings,
   describePick,
   describeReason,
   hasKnownFacts,
+  orderForLead,
   pickAlternatives,
   rankPlayNext,
   type LeftOut,
@@ -192,8 +194,10 @@ describe("rankPlayNext: scores and reasons", () => {
       hoursLeft: 3.5,
       sittings: 4,
       sittingMinutes: 60,
+      lastIsShorter: true,
     });
-    expect(signal(game, "length", { sittingMinutes: 180 }).reason).toMatchObject({ sittings: 1 });
+    expect(signal(game, "length", { sittingMinutes: 180 }).reason).toMatchObject({ sittings: 2, lastIsShorter: true });
+    expect(signal(game, "length", { sittingMinutes: 30 }).reason).toMatchObject({ sittings: 7, lastIsShorter: false });
   });
 
   it("ignores values that make no sense", () => {
@@ -234,6 +238,56 @@ describe("hasKnownFacts", () => {
     expect(known({ criticScore: 60 })).toBe(true);
     expect(known({ status: "Playing" })).toBe(true);
     expect(known({ playedMinutes: 90 })).toBe(true);
+  });
+});
+
+describe("orderForLead", () => {
+  it("puts games of unknown length after the rest, and bare titles last", () => {
+    const { picks } = rank([
+      { id: "title only" },
+      { id: "no length", status: "Playing", criticScore: 95, lastPlayedISO: daysAgo(1) },
+      { id: "poor", hoursToBeat: 90, criticScore: 40 },
+      { id: "good", hoursToBeat: 5, criticScore: 80 },
+    ]);
+    expect(picks[0].id).toBe("no length");
+    expect(orderForLead(picks).map((p) => p.id)).toEqual(["good", "poor", "no length", "title only"]);
+  });
+});
+
+describe("rankPlayNext: sittings ticked in a saved plan", () => {
+  const game: PlayCandidate = { id: "g", status: "Backlog", hoursToBeat: 3.5 };
+  const withPlan = (doneMinutes: number, leftMinutes: number, extra: Partial<PlayCandidate> = {}) =>
+    rank([{ ...game, ...extra, plan: { doneMinutes, leftMinutes } }], { includeFinished: true }).picks[0];
+
+  it("counts them as played", () => {
+    const pick = withPlan(120, 90);
+    expect(pick).toMatchObject({ group: "keep-going", minutesLeft: 90, sittingsLeft: 2 });
+    expect(describePick(pick)).toBe(
+      "You've started it and have about 1.5 h left: 2 sittings of 1 h, the last one shorter.",
+    );
+  });
+
+  it("does not count them twice once the playtime is recorded too", () => {
+    expect(withPlan(120, 90, { playedMinutes: 120 }).minutesLeft).toBe(90);
+    expect(withPlan(120, 90, { playedMinutes: 150 }).minutesLeft).toBe(60);
+  });
+
+  it("follows a game length that was corrected later", () => {
+    expect(withPlan(120, 90, { hoursToBeat: 5 }).minutesLeft).toBe(180);
+  });
+
+  it("changes nothing while no sitting is ticked", () => {
+    expect(withPlan(0, 60)).toMatchObject({ group: "start-fresh", minutesLeft: 210 });
+  });
+
+  it("knows when the whole plan is done", () => {
+    const pick = withPlan(210, 0);
+    expect(pick).toMatchObject({ minutesLeft: null, sittingsLeft: null });
+    expect(describePick(pick)).toBe("You've started it. You've done every sitting you planned.");
+  });
+
+  it("does not hold an old, completed plan against a replay", () => {
+    expect(withPlan(210, 0, { status: "Beaten" })).toMatchObject({ group: "play-again", minutesLeft: 210 });
   });
 });
 
@@ -286,7 +340,7 @@ describe("wording", () => {
   it("explains each kind of pick", () => {
     expect(
       text({ playedMinutes: 570, hoursToBeat: 13, lastPlayedISO: daysAgo(3), criticScore: 87, installed: true }),
-    ).toBe("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h. Critics gave it 87, and it's already installed.");
+    ).toBe("You played it 3 days ago and have about 3.5 h left: 4 sittings of 1 h, the last one shorter. Critics gave it 87, and it's already installed.");
     expect(text({ hoursToBeat: 1.5, criticScore: 88 }, { sittingMinutes: 120 })).toBe(
       "You haven't started it. It takes about 1.5 h: one sitting. Critics gave it 88.",
     );
@@ -295,10 +349,27 @@ describe("wording", () => {
     );
     expect(
       text({ status: "Beaten", playedMinutes: 840, hoursToBeat: 11.5, lastPlayedISO: daysAgo(800) }, { includeFinished: true }),
-    ).toBe("You've finished it before. A replay takes about 12 h: 12 sittings of 1 h.");
+    ).toBe("You've finished it before. A replay takes about 12 h: 12 sittings of 1 h, the last one shorter.");
     expect(
       text({ status: "Playing", playedMinutes: 5400, hoursToBeat: 20, lastPlayedISO: daysAgo(1), installed: true }),
     ).toBe("You played it yesterday. You're past its usual length: it usually takes 20 h and you've played 90 h. It's already installed.");
+  });
+
+  it("mentions a shorter last sitting only when there is one", () => {
+    const length = (hoursToBeat: number, sittingMinutes: number) =>
+      describeReason(signal({ id: "g", hoursToBeat }, "length", { sittingMinutes }).reason);
+    expect(length(3.5, 180)).toBe("3.5 h to go, 2 sittings of 3 h, the last one shorter");
+    expect(length(6, 180)).toBe("6 h to go, 2 sittings of 3 h");
+    expect(length(2, 180)).toBe("2 h to go, one sitting");
+  });
+
+  it("sums up the sittings that are not on screen", () => {
+    expect(describeMoreSittings([])).toBeNull();
+    expect(describeMoreSittings([30])).toBe("Then one more of 30 min.");
+    expect(describeMoreSittings([60, 60])).toBe("Then 2 more of 1 h.");
+    expect(describeMoreSittings([60, 60, 20])).toBe("Then 3 more of 1 h, the last one shorter.");
+    expect(describeMoreSittings([60, 30, 60])).toBe("Then 3 more.");
+    expect(describeMoreSittings([30, 60])).toBe("Then 2 more.");
   });
 
   it("names a few games that were left out, and counts many", () => {

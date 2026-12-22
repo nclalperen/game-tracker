@@ -7,6 +7,7 @@ import {
   SYSTEM_QA,
   FEWSHOT_RESULTS_ONLY,
   type CoachMode,
+  type PlayCandidate,
   ZReply,
   type Reply,
   extractJsonCandidates,
@@ -32,6 +33,8 @@ export type AICandidate = {
   id: string;
   /** Shared by copies of one game. Not sent to the assistant. */
   gameId?: string | null;
+  /** The saved plan, for the app's own ranking. Not sent to the assistant. */
+  plan?: PlayCandidate["plan"];
   title: string;
   appid?: number;
   installed?: boolean;
@@ -199,7 +202,7 @@ export async function rankWithAI(
 
   const session = sessionId ?? getOrCreateSession();
   const lookup = buildLookup(ranking.ordered);
-  const offered = ranking.ordered.slice(0, MAX_CANDIDATES).map(({ gameId: _gameId, ...candidate }) => candidate);
+  const offered = ranking.ordered.slice(0, MAX_CANDIDATES).map(({ gameId: _gameId, plan: _plan, ...candidate }) => candidate);
   const strictQuery =
     `${query}\n\nReply ONLY with JSON in this exact schema: ` +
     '{"results":[{"id":"<id of a candidate>","rank":1,"reason":"<short>"}]}. No prose. No markdown. No code fences.';
