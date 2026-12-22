@@ -30,12 +30,14 @@ import {
 } from "@/desktop/steamBridge";
 import {
   extractTitle,
+  findSteamLink,
   mergeGames,
   normalizeCurrencyCode,
   normalizeStatus,
   parseAmount,
   readPriceCurrency,
   rowsToEntities,
+  type CsvTable,
   type FieldMap,
   type Games,
   type IncomingRow,
@@ -43,10 +45,14 @@ import {
   type LibraryItem,
   type MergedGames,
   type MergeOptions,
+  type NotUnderstood,
   type UnclearReason,
   type Account,
   nanoid,
 } from "@tracker/core";
+import { NotUnderstoodValues, UntitledRows } from "@/components/ImportGaps";
+import { ReadingChoice, ReadingNote, type Reading } from "@/components/ImportReading";
+import ImportReviewTable from "@/components/ImportReviewTable";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
 import { formatMoney } from "@/utils/currency";
@@ -85,8 +91,9 @@ type ImportWizardProps = {
 type PreviewBundle = {
   identities: Identity[];
   library: LibraryItem[];
-  /** Rows of the file that held no game. */
-  skipped?: number;
+  /** What the rows of the file without a title do hold. */
+  untitled?: IncomingRow[];
+  notUnderstood?: NotUnderstood[];
   /** Library rows from the lines of a plain list that had no link. */
   withoutLink?: string[];
   /** How the rows are joined with the games that are there already. */
@@ -99,6 +106,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [rawRows, setRawRows] = useState<IncomingRow[]>([]);
   const [fieldMap, setFieldMap] = useState<FieldMap>({});
   const [isList, setIsList] = useState(false);
+  /** The text of a CSV file, to read it again the other way. Null for JSON. */
+  const [csvText, setCsvText] = useState<string | null>(null);
+  /** The column choices of the reading that is not shown, once there are any. */
+  const [otherFieldMap, setOtherFieldMap] = useState<FieldMap | null>(null);
   const [usualCurrency, setUsualCurrency] = useState<string | null>(null);
   /** Undefined until the user picks one. */
   const [chosenCurrency, setChosenCurrency] = useState<string | null | undefined>(undefined);
@@ -130,6 +141,15 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     return Array.from(keys);
   }, [rawRows]);
+
+  /** The columns that games get their Steam numbers from. */
+  const steamColumns = useMemo(() => {
+    const titled = rawRows.filter((row) => !fieldMap.title || extractTitle(String(row[fieldMap.title] ?? "")));
+    return [...new Set(titled.flatMap((row) => findSteamLink(row)?.column ?? []))];
+  }, [rawRows, fieldMap.title]);
+
+  /** Undefined when there is no choice: for JSON, and for games from Steam, which have no rows. */
+  const reading: Reading | undefined = csvText == null || !rawRows.length ? undefined : isList ? "list" : "table";
 
   // Once a file names currencies, a price without one is an exception: ask, don't assume.
   const namesCurrencies = useMemo(
@@ -184,6 +204,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const resetWizard = () => {
     setFileName("");
     setRawRows([]);
+    setCsvText(null);
+    setOtherFieldMap(null);
     setFieldMap({});
     setPreview(null);
     setPendingEnrichRows([]);
@@ -196,12 +218,43 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     onClose();
   };
 
+  /** Shows a file as it was just read, with nothing left out. */
+  const showRows = ({ rows, isList }: Pick<CsvTable, "rows" | "isList">, map = guessFieldMap(rows)) => {
+    setRawRows(rows);
+    setIsList(isList);
+    setLeftOut(new Set());
+    setPreview(null);
+    setFieldMap(map);
+    setStep("map");
+    setError(null);
+  };
+
+  const readAgainAs = async (as: Reading) => {
+    if (csvText == null || as === reading) return;
+    try {
+      const table = await parseCsvWithWorker(csvText, as);
+      if (!table.rows.length) {
+        setError(
+          as === "table"
+            ? "This file can't be read as a table. It has only one line, and that would be the column names."
+            : "This file can't be read as a list. It has no line with a game.",
+        );
+        return;
+      }
+      setOtherFieldMap(fieldMap);
+      showRows(table, otherFieldMap ?? undefined);
+    } catch (err: any) {
+      setError(err?.message || "Failed to read file.");
+    }
+  };
+
   const handleFile = async (file: File) => {
     try {
       const text = await file.text();
+      const isJson = file.name.endsWith(".json");
       let rows: IncomingRow[];
       let list = false;
-      if (file.name.endsWith(".json")) {
+      if (isJson) {
         const parsed = JSON.parse(text);
         if (isBackupContent(parsed)) {
           throw new Error("This is a Game Tracker backup. Restore it in Settings, under Keys and data.");
@@ -218,15 +271,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       if (!rows.length) {
         throw new Error("No rows detected in file.");
       }
-      setFileName(file.name);
-      setRawRows(rows);
-      setIsList(list);
-      setLeftOut(new Set());
-      setFieldMap(guessFieldMap(rows));
-      setChosenCurrency(undefined);
       setUsualCurrency(await getPriceCurrency());
-      setStep("map");
-      setError(null);
+      setChosenCurrency(undefined);
+      setFileName(file.name);
+      setCsvText(isJson ? null : text);
+      setOtherFieldMap(null);
+      showRows({ rows, isList: list });
     } catch (err: any) {
       setError(err?.message || "Failed to read file.");
     }
@@ -559,6 +609,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "map" && (
           <MapStep
             columns={columns}
+            steamColumns={steamColumns}
+            reading={reading}
+            onRead={readAgainAs}
             fieldMap={fieldMap}
             onChange={setFieldMap}
             hasPricesWithoutCurrency={rawRows.some((row) => isPriceWithoutCurrency(row, fieldMap))}
@@ -574,6 +627,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           <ReviewStep
             preview={preview}
             merged={merged}
+            reading={reading}
+            onRead={readAgainAs}
+            priceCurrency={priceCurrency}
             useFileValues={useFileValues}
             onUseFileValuesChange={setUseFileValues}
             leftOut={leftOut}
@@ -730,6 +786,9 @@ function SourceStep({
 
 function MapStep({
   columns,
+  steamColumns,
+  reading,
+  onRead,
   fieldMap,
   onChange,
   hasPricesWithoutCurrency,
@@ -740,6 +799,11 @@ function MapStep({
   onNext,
 }: {
   columns: string[];
+  /** Columns whose Steam links are used, whether or not they are matched with a field. */
+  steamColumns: string[];
+  /** How the file was read, if it can be read in two ways. */
+  reading?: Reading;
+  onRead: (reading: Reading) => void;
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
   hasPricesWithoutCurrency: boolean;
@@ -765,7 +829,7 @@ function MapStep({
   ];
 
   const used = new Set(Object.values(fieldMap));
-  const ignored = columns.filter((column) => !used.has(column));
+  const ignored = columns.filter((column) => !used.has(column) && !steamColumns.includes(column));
 
   const handleSelect = (key: keyof FieldMap, value: string) => {
     onChange({
@@ -774,8 +838,31 @@ function MapStep({
     });
   };
 
+  const buttons = (
+    <div className="flex justify-between pt-2">
+      <button type="button" className="btn-ghost" onClick={onBack}>
+        Back
+      </button>
+      <button type="button" className="btn" onClick={onNext}>
+        Continue
+      </button>
+    </div>
+  );
+  const choice = reading ? <ReadingChoice reading={reading} onRead={onRead} /> : null;
+
+  // A list has nothing to match.
+  if (reading === "list") {
+    return (
+      <div className="space-y-4">
+        {choice}
+        {buttons}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
+      {choice}
       <p className="text-sm text-zinc-600">
         Match the columns from your file to Game Tracker fields. Required fields are marked.
       </p>
@@ -808,6 +895,12 @@ function MapStep({
         </p>
       ) : null}
 
+      {steamColumns.length ? (
+        <p className="text-sm text-zinc-600">
+          <strong>Steam numbers</strong> come from the links in: {steamColumns.join(", ")}
+        </p>
+      ) : null}
+
       {hasPricesWithoutCurrency ? (
         <div className="space-y-1 border-t border-zinc-200 pt-4">
           <CurrencySelect
@@ -822,14 +915,7 @@ function MapStep({
         </div>
       ) : null}
 
-      <div className="flex justify-between pt-2">
-        <button type="button" className="btn-ghost" onClick={onBack}>
-          Back
-        </button>
-        <button type="button" className="btn" onClick={onNext}>
-          Continue
-        </button>
-      </div>
+      {buttons}
     </div>
   );
 }
@@ -837,6 +923,9 @@ function MapStep({
 function ReviewStep({
   preview,
   merged,
+  reading,
+  onRead,
+  priceCurrency,
   useFileValues,
   onUseFileValuesChange,
   leftOut,
@@ -850,6 +939,10 @@ function ReviewStep({
   preview: PreviewBundle;
   /** What the import will do to the library. */
   merged: MergedGames;
+  /** How the file was read, if it can be read in two ways. */
+  reading?: Reading;
+  onRead: (reading: Reading) => void;
+  priceCurrency: string | null;
   useFileValues: boolean;
   onUseFileValuesChange: (value: boolean) => void;
   /** Ids of the library rows that will not be imported. */
@@ -863,8 +956,8 @@ function ReviewStep({
 }) {
   const unclear = new Set(merged.notImported.map((row) => row.id));
   const library = preview.library.filter((item) => !leftOut.has(item.id) && !unclear.has(item.id));
-  const topRows = library.slice(0, 6);
   const identityById = new Map(preview.identities.map((i) => [i.id, i] as const));
+  const untitled = preview.untitled ?? [];
   const withoutLink = new Set(preview.withoutLink);
   const unsure = preview.library.filter((item) => withoutLink.has(item.id));
 
@@ -876,12 +969,16 @@ function ReviewStep({
 
   return (
     <div className="space-y-4">
+      {reading ? <ReadingNote reading={reading} onRead={onRead} disabled={importing} /> : null}
+
       <p className="text-sm text-zinc-600">
         {countOf(library.length, "row")} with {countOf(merged.newGames + merged.knownGames, "game")} detected.
-        {preview.skipped
-          ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
+        {untitled.length
+          ? ` ${untitled.length} ${untitled.length === 1 ? "row has" : "rows have"} no game title and will be left out.`
           : ""}
       </p>
+      <UntitledRows rows={untitled} isList={reading === "list"} />
+      <NotUnderstoodValues values={preview.notUnderstood ?? []} priceCurrency={priceCurrency} />
 
       <div className="space-y-2 text-sm">
         <p>
@@ -986,38 +1083,16 @@ function ReviewStep({
         </fieldset>
       ) : null}
 
-      <div className="max-h-64 overflow-auto rounded-md border border-zinc-200">
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Title</th>
-              <th>Platform</th>
-              <th>Status</th>
-              <th>Member</th>
-            </tr>
-          </thead>
-          <tbody>
-            {topRows.map((row) => {
-              const identity = identityById.get(row.identityId);
-              return (
-                <tr key={row.id}>
-                  <td>{identity?.title ?? "-"}</td>
-                  <td>{identity?.platform ?? "-"}</td>
-                  <td>{row.status}</td>
-                  <td>{row.memberId ?? "everyone"}</td>
-                </tr>
-              );
-            })}
-            {library.length > topRows.length && (
-              <tr>
-                <td colSpan={4} className="text-xs text-zinc-500">
-                  Showing first {topRows.length} rows of {library.length}.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {merged.library.length ? (
+        <div className="space-y-1 text-sm">
+          <p className="text-zinc-600">
+            {merged.library.length === 1
+              ? "This is how the entry will be in your library:"
+              : `This is how the ${merged.library.length} entries will be in your library:`}
+          </p>
+          <ImportReviewTable games={merged} />
+        </div>
+      ) : null}
 
       <label className="flex items-center gap-2 text-sm text-zinc-600">
         <input
