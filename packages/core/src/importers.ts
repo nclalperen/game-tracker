@@ -6,6 +6,7 @@ import {
   currencyWordKey,
   isNoValue,
   isSignOf,
+  MAX_CRITIC_SCORE,
   normalizePlatform,
   normalizeStatus,
   parseAmount,
@@ -80,9 +81,9 @@ export function readPriceCurrency(row: IncomingRow, map: FieldMap): string | nul
   );
 }
 
-/** A value of the file that means nothing to the app, in the first spelling, and the number of rows that have it. */
+/** A value of the file that means nothing to the app, or a score that can't be true, in the first spelling, and the number of rows that have it. */
 export type NotUnderstood = {
-  field: "status" | "platform" | "price" | "currencyCode" | "playedHours";
+  field: "status" | "platform" | "price" | "currencyCode" | "playedHours" | "ocScore";
   value: string;
   count: number;
   /** For a currency written next to an amount: the first such price in full, as in "5 kr". */
@@ -290,6 +291,9 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     }
     const playedHours = parseHours(cell(r, map.playedHours));
     if (playedHours == null) addNotUnderstood(id, "playedHours", shown(r, map.playedHours));
+    // `mergeGames` leaves such a score out.
+    const ocScore = parseAmount(cell(r, map.ocScore));
+    if (ocScore != null && ocScore > MAX_CRITIC_SCORE) addNotUnderstood(id, "ocScore", shown(r, map.ocScore));
     const services = cell(r, map.services)
       .split(/[,;]/)
       .map((service) => service.trim())
@@ -307,7 +311,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
       currencyCode,
       acquiredAt: cell(r, map.acquiredAt) || undefined,
       services: services.length ? services : undefined,
-      ocScore: parseAmount(cell(r, map.ocScore)),
+      ocScore,
       ttbMedianMainH: parseHours(cell(r, map.ttbMedianMainH)),
       playtimeForeverMin: playedHours != null ? Math.round(playedHours * 60) : undefined,
     });

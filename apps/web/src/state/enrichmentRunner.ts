@@ -19,11 +19,12 @@ import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { isSourceRefused } from "@/utils/sourceErrors";
-import { ensureRawgDetail } from "@/data/rawgCache";
+import { ensureRawgDetail, rawgScoreOf } from "@/data/rawgCache";
+import { currentOffer, loadSavedPrices } from "@/deals/derive";
 import { getMCEntry, loadMCIndex, type MCEntry } from "@/data/metacriticIndex";
 import { computeMcKeyAsync, normalizeTitleKeyAsync } from "@/workers/normalizeClient";
 import { useSyncExternalStore } from "react";
-import type { Identity } from "@tracker/core";
+import { criticScoreOf, playTimeOf, type Identity } from "@tracker/core";
 
 const INIT_MIN_MS = 600;
 
@@ -107,10 +108,24 @@ async function saveSteamPrice(appid: number, price: number, currency: string, an
   });
 }
 
-/** Fill in a price only where the game has none: `price` is what the user paid. */
+/** The saved Steam price, if it is recent and the one that every page shows. Otherwise Steam has to be asked. */
+async function readSavedPrice(appid: number): Promise<{ price: number; currency: string } | null> {
+  const saved = await loadSavedPrices(appid);
+  const row = saved.price;
+  // Older versions stored whole units here. A fraction gives such a row away.
+  if (!row || !Number.isInteger(row.final) || isSteamPriceStale(row)) return null;
+  const offer = currentOffer(saved);
+  if (offer?.final !== row.final || offer.currency !== row.currency) return null;
+  return { price: row.final / 100, currency: row.currency };
+}
+
+/**
+ * Fill in a price only where the game has none: `price` is what the user paid.
+ * Nobody has paid for a game that is only wished for.
+ */
 export async function fillMissingPrice(libraryId: string, price: number, currency: string): Promise<void> {
   await db.library.where("id").equals(libraryId).modify((row) => {
-    if (row.price != null) return;
+    if (row.price != null || row.status === "Wishlist") return;
     row.price = price;
     row.currencyCode = currency;
   });
@@ -745,13 +760,16 @@ class EnrichmentRunner {
     identityPlatform: string | undefined,
   ): Promise<"done" | "paused" | "fallback"> {
     if (row.appid) {
-      const cachedRegion = await getSteamRegion();
-      let region = cachedRegion;
-      const stored = await getSteamPriceRow(row.appid);
-      // Older versions stored whole units here. A fraction gives such a row away, so ask Steam again.
-      const cachedPrice = stored && Number.isInteger(stored.final) ? stored : undefined;
-      if (cachedPrice && !isSteamPriceStale(cachedPrice)) {
-        await this.applySteamPrice(row, cachedRegion, cachedPrice.final / 100, cachedPrice.currency);
+      let region = await getSteamRegion();
+      let saved = await readSavedPrice(row.appid);
+      if (saved && isImportReviewOpen()) {
+        // The price would wait for the review, and by then its sale may be over.
+        await this.reviewLeft();
+        region = await getSteamRegion();
+        saved = await readSavedPrice(row.appid);
+      }
+      if (saved) {
+        await this.applySteamPrice(row, region, saved.price, saved.currency);
       } else {
         const steam = await this.tryWithRetries("steam", row, async () => {
           await this.awaitBudget("steam");
@@ -772,12 +790,7 @@ class EnrichmentRunner {
             appendMessage(row, "Steam price: not found after retries.");
           }
         } else if (steam.kind === "error") {
-          if (cachedPrice) {
-            await this.applySteamPrice(row, cachedRegion, cachedPrice.final / 100, cachedPrice.currency);
-            appendMessage(row, "Steam price: using cached value.");
-          } else {
-            appendMessage(row, steam.message);
-          }
+          appendMessage(row, steam.message);
         }
         if (this.paused) {
           row.status = "paused";
@@ -935,7 +948,7 @@ class EnrichmentRunner {
     if (!criticResolved && row.title) {
       try {
         const rawg = await ensureRawgDetail(row.title);
-        const rawgScore = rawg?.aggregatedScore ?? rawg?.metacriticScore ?? null;
+        const rawgScore = rawg && rawgScoreOf(rawg);
         if (rawgScore != null && applyCriticScore(row, "rawg", rawgScore)) {
           const score: Partial<Identity> = {
             ocScore: row.ocScore ?? undefined,
@@ -1286,18 +1299,18 @@ function applyCriticScore(
   source: Exclude<Identity["criticScoreSource"], undefined>,
   value: number,
 ): boolean {
-  if (value == null || Number.isNaN(value)) return false;
+  const score = criticScoreOf(value);
+  if (score == null) return false;
   const nextPriority = criticPriorityOf(source);
   const currentPriority = criticPriorityOf(row.criticScoreSource);
   if (nextPriority < currentPriority) {
     return false;
   }
-  const rounded = Math.round(value);
   if (source === "metacritic") {
-    row.mcScore = rounded;
+    row.mcScore = score;
     row.ocScore = null;
   } else {
-    row.ocScore = rounded;
+    row.ocScore = score;
     row.mcScore = null;
   }
   row.criticScoreSource = source;
@@ -1309,7 +1322,7 @@ function applyTtb(
   hours: number,
   source: Identity["ttbSource"],
 ): boolean {
-  if (hours == null || Number.isNaN(hours)) return false;
+  if (playTimeOf(hours) == null) return false;
   const nextPriority = ttbPriorityOf(source);
   const currentPriority = ttbPriorityOf(row.ttbSource);
   if (nextPriority < currentPriority) {

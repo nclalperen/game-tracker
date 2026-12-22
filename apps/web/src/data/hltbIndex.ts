@@ -27,11 +27,13 @@ export function compactEntries(entries: HltbSourceEntry[]): HltbValue {
   return ranked.map((entry) => [entry.hours, entry.platforms.join(",")]);
 }
 
-export function pickHours(value: HltbValue, platform?: string): number {
-  if (typeof value === "number") return value;
+/** Null when the list has no hours. A 0 there is a time of less than 3 minutes, rounded, so it doesn't count. */
+export function pickHours(value: HltbValue, platform?: string): number | null {
+  if (typeof value === "number") return value > 0 ? value : null;
+  const entries = value.filter(([hours]) => hours > 0);
   const target = platform?.toLowerCase();
   const match = target
-    ? value.find(([, platforms]) => platforms.split(",").some((name) => name.includes(target)))
+    ? entries.find(([, platforms]) => platforms.split(",").some((name) => name.includes(target)))
     : undefined;
-  return (match ?? value[0])[0];
+  return (match ?? entries[0])?.[0] ?? null;
 }

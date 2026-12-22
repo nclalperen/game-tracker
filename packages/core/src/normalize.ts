@@ -260,6 +260,19 @@ export function parseHours(value: unknown): number | undefined {
   return parseAmount(text);
 }
 
+export const MAX_CRITIC_SCORE = 100;
+
+/** The critic score that a source's number stands for, from 1 to 100, or null. A source that says 0 or less has none. */
+export function criticScoreOf(value: number | null | undefined): number | null {
+  const score = Math.round(value ?? 0);
+  return score >= 1 && score <= MAX_CRITIC_SCORE ? score : null;
+}
+
+/** The hours that a source's number stands for, or null. A source that says 0 or less knows no play time. */
+export function playTimeOf(hours: number | null | undefined): number | null {
+  return hours != null && hours > 0 && Number.isFinite(hours) ? hours : null;
+}
+
 /** Drop trademark signs and colons, which game databases often leave out of names. */
 export function cleanSearchTitle(title: string): string {
   return title

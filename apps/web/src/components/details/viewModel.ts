@@ -1,5 +1,6 @@
-import type { Identity, LibraryItem } from "@tracker/core";
+import { playTimeOf, type Identity, type LibraryItem } from "@tracker/core";
 import type { RawgGameCache } from "@/db";
+import { rawgScoreOf } from "@/data/rawgCache";
 import { sanitizeHtml } from "@/utils/sanitizeHtml";
 import type { GameDetailsData, RawgStatus, SteamExtras } from "./types";
 
@@ -66,7 +67,7 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
   const ocScore = pickFirstNumber([identity.ocScore, primaryItem?.ocScore]);
   const mcScoreRaw = pickFirstNumber([identity.mcScore, primaryItem?.mcScore]);
   const mcScore = flags.metacriticEnabled ? mcScoreRaw : null;
-  const rawgScore = flags.rawgEnabled ? rawg?.aggregatedScore ?? rawg?.metacriticScore ?? null : null;
+  const rawgScore = rawg ? rawgScoreOf(rawg) : null;
 
   const criticBadge =
     mcScore != null
@@ -100,7 +101,7 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
 
   const identityTtb = identity.ttbMedianMainH ?? null;
   const libraryTtb = pickFirstNumber(libraryItems.map((item) => item.ttbMedianMainH ?? null));
-  const rawgTtb = flags.rawgEnabled ? rawg?.playtimeHours ?? null : null;
+  const rawgTtb = flags.rawgEnabled ? playTimeOf(rawg?.playtimeHours) : null;
 
   let ttbValue: number | null = null;
   let ttbSourceLabel: string | null = null;
