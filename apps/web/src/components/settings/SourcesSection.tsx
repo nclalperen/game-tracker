@@ -141,7 +141,7 @@ async function updatePrices(onProgress: Progress): Promise<string> {
   const result = [updatedFor("prices", updated)];
   if (regionChanged) result.push(`${notUpdated(regionChanged)}, because the region was changed meanwhile.`);
   if (notAsked) {
-    result.push(`${notUpdated(failed + notAsked)}, because ${unreachable}`);
+    result.push(`${notUpdated(failed + notAsked)}, because Steam stopped answering. Check your internet connection and try again.`);
     throw new Error(`Stopped. ${result.join(" ")}`);
   }
   if (failed) result.push(`${notUpdated(failed)}, because Steam did not answer. Try again later.`);
@@ -220,7 +220,7 @@ async function updateCriticScores(onProgress: Progress): Promise<string> {
     }
     return `Finished. ${nothing} OpenCritic did not answer for ${games(failed)}. Try again later.`;
   }
-  if (notAsked) throw new Error(`Stopped. ${done} ${notUpdated(failed + notAsked)}, because ${unreachable}`);
+  if (notAsked) throw new Error(`Stopped. ${done} ${notUpdated(failed + notAsked)}, because OpenCritic stopped answering. Check your key and connection.`);
   if (failed) return `Finished. ${done} ${notUpdated(failed)}, because OpenCritic did not answer. Try again later.`;
   return `Finished. ${done}`;
 }

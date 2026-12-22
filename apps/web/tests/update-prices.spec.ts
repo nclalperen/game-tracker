@@ -128,7 +128,7 @@ test("Update Steam prices names both numbers when Steam is gone halfway", async 
   const before = await paid(page);
   await press(page, "Update Steam prices");
   await expect(page.getByRole("alert")).toHaveText(
-    "Stopped. Updated prices for 20 games. 40 games were not updated, because Steam could not be reached. " +
+    "Stopped. Updated prices for 20 games. 40 games were not updated, because Steam stopped answering. " +
       "Check your internet connection and try again.",
   );
   expect(await asked(page)).toHaveLength(25);
@@ -219,7 +219,7 @@ test("Update critic scores stops when OpenCritic is gone, and names both numbers
   await putRows(page, paidGames(20));
   await updateCriticScores(page);
   await expect(page.getByRole("alert")).toHaveText(
-    "Stopped. Updated critic scores for 3 games. 17 games were not updated, because OpenCritic could not be reached. " +
+    "Stopped. Updated critic scores for 3 games. 17 games were not updated, because OpenCritic stopped answering. " +
       "Check your key and connection.",
   );
   expect(await asked(page)).toHaveLength(8);
