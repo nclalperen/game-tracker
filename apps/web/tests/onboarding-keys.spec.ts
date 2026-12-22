@@ -368,6 +368,41 @@ test("updating every play time keeps the ones the user typed", async ({ page }) 
   expect(times.listed).toBeGreaterThan(0);
 });
 
+/** A play time from a spreadsheet sits on the entry alone, and a second copy of the game has none. */
+async function addImportedTime(page: Page) {
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.put({ id: "game", title: "Portal 2", platform: "PC" });
+    await db.library.bulkPut([
+      { id: "a-copy", identityId: "game", status: "Backlog" },
+      { id: "imported", identityId: "game", status: "Backlog", ttbMedianMainH: 77 },
+    ]);
+  });
+}
+
+const IMPORTED_TIMES = [
+  ["a-copy", null],
+  ["imported", 77],
+  ["game", null],
+];
+
+test("updating every play time keeps the ones from a spreadsheet", async ({ page }) => {
+  await page.goto("/settings#sources");
+  await addImportedTime(page);
+  await page.getByRole("checkbox", { name: "HowLongToBeat" }).check();
+  await page.getByRole("button", { name: "Update play times" }).click();
+  await expect(page.getByText(/^Finished\./)).toBeVisible();
+  expect(await playTimes(page)).toEqual(IMPORTED_TIMES);
+});
+
+test("the look-up after an import keeps a play time from the spreadsheet", async ({ page }) => {
+  await mockDesktop(page);
+  await page.goto("/settings#sources");
+  await addImportedTime(page);
+  await lookUpAll(page);
+  expect(await playTimes(page)).toEqual(IMPORTED_TIMES);
+});
+
 test("deleting everything on desktop also clears the saved keys", async ({ page }) => {
   await mockDesktop(page, { rawg: GOOD_KEY, steam: "secret-steam-key" });
   await page.goto("/settings#keys");

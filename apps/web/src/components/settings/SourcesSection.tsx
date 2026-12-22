@@ -6,6 +6,7 @@ import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge
 import { useKeyStatuses } from "@/state/apiKeys";
 import { useEnrichmentRunner } from "@/state/enrichmentRunner";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
+import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
 
 const PRICE_FALLBACK_REGIONS = ["us", "gb", "eu", "de", "fr", "tr", "jp", "au"];
@@ -28,7 +29,7 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
     onProgress(index + 1, rows.length);
     try {
       const identity = await db.identities.get(row.identityId);
-      if (!identity?.title || identity.ttbSource === "manual") continue;
+      if (!identity?.title || (await getOwnPlayTime(identity)) != null) continue;
       const hours = await lookupLocalHLTB(identity.title, identity.platform ?? undefined);
       if (hours == null) continue;
       await db.library.update(row.id, { ttbMedianMainH: hours });

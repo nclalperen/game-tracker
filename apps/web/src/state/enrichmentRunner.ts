@@ -14,6 +14,7 @@ import {
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { isVendorEnabled } from "@/state/vendorFlags";
+import { getOwnPlayTime } from "@/utils/playTime";
 import { isSourceRefused } from "@/utils/sourceErrors";
 import { ensureRawgDetail } from "@/data/rawgCache";
 import { getMCEntry, loadMCIndex, type MCEntry } from "@/data/metacriticIndex";
@@ -491,6 +492,7 @@ class EnrichmentRunner {
           row.ttb = identity.ttbMedianMainH;
           row.ttbSource = identity.ttbSource;
         }
+        row.ttb ??= await getOwnPlayTime(identity);
         if (identity.mcScore != null && row.mcScore == null) {
           row.mcScore = identity.mcScore;
         }
