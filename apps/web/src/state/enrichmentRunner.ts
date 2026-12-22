@@ -24,7 +24,7 @@ import { currentOffer, loadSavedPrices } from "@/deals/derive";
 import { getMCEntry, loadMCIndex, type MCEntry } from "@/data/metacriticIndex";
 import { computeMcKeyAsync, normalizeTitleKeyAsync } from "@/workers/normalizeClient";
 import { useSyncExternalStore } from "react";
-import type { Identity } from "@tracker/core";
+import { criticScoreOf, playTimeOf, type Identity } from "@tracker/core";
 
 const INIT_MIN_MS = 600;
 
@@ -1299,19 +1299,18 @@ function applyCriticScore(
   source: Exclude<Identity["criticScoreSource"], undefined>,
   value: number,
 ): boolean {
-  const rounded = Math.round(value);
-  // A source that says 0 or less has no score, and none goes above 100.
-  if (!(rounded >= 1 && rounded <= 100)) return false;
+  const score = criticScoreOf(value);
+  if (score == null) return false;
   const nextPriority = criticPriorityOf(source);
   const currentPriority = criticPriorityOf(row.criticScoreSource);
   if (nextPriority < currentPriority) {
     return false;
   }
   if (source === "metacritic") {
-    row.mcScore = rounded;
+    row.mcScore = score;
     row.ocScore = null;
   } else {
-    row.ocScore = rounded;
+    row.ocScore = score;
     row.mcScore = null;
   }
   row.criticScoreSource = source;
@@ -1323,8 +1322,7 @@ function applyTtb(
   hours: number,
   source: Identity["ttbSource"],
 ): boolean {
-  // A 0 means that the source has no time.
-  if (!(hours > 0)) return false;
+  if (playTimeOf(hours) == null) return false;
   const nextPriority = ttbPriorityOf(source);
   const currentPriority = ttbPriorityOf(row.ttbSource);
   if (nextPriority < currentPriority) {

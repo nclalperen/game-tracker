@@ -1,4 +1,5 @@
 ﻿import { invoke } from "@tauri-apps/api/core";
+import { criticScoreOf, playTimeOf } from "@tracker/core";
 import { call } from "./call";
 
 export const isTauri =
@@ -25,7 +26,7 @@ export async function fetchHLTB(title: string): Promise<HLTBResult> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to use HLTB.");
   const res = await call<{ main_median_hours?: number | null; source?: string }>("hltb_search", { title });
   return {
-    mainMedianHours: res?.main_median_hours ?? null,
+    mainMedianHours: playTimeOf(res?.main_median_hours),
     source: res?.source === "hltb-cache" ? "hltb-cache" : "hltb",
   };
 }
@@ -42,10 +43,11 @@ export async function fetchSteamPrice(appid: number, region: string): Promise<St
   return { price: res.price, currency: res.currency.toUpperCase() };
 }
 
+/** The score from 1 to 100, or null if OpenCritic has none. */
 export async function fetchOpenCriticScore(title: string): Promise<number | null> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch OpenCritic scores.");
   const res = await call<number | null>("get_opencritic_score", { title });
-  return res ?? null;
+  return criticScoreOf(res);
 }
 
 /** Shows the Windows save window. Returns the file's name once it is written and checked, or null if the user closes it. */

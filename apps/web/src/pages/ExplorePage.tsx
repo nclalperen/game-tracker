@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
+import { criticScoreOf } from "@tracker/core";
 import { listTrending, listUpcoming, listNewReleases, RefusedRawgKeyError } from "@/apis/rawg";
 import {
   db,
@@ -408,9 +409,9 @@ export default function ExplorePage(): JSX.Element {
                     <div className="flex items-start justify-between gap-2">
                       <div className="text-sm font-semibold text-zinc-900 line-clamp-2">{item.title}</div>
                       <div className="flex flex-col items-end gap-2">
-                        {item.metacritic != null ? (
+                        {criticScoreOf(item.metacritic) != null ? (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-600">
-                            MC {item.metacritic}
+                            MC {criticScoreOf(item.metacritic)}
                           </span>
                         ) : null}
                         <button
