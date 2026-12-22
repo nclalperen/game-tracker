@@ -129,7 +129,7 @@ const withoutBrackets = (text: string) => text.trim().replace(/^\(([^()]*)\)$|^\
 
 /** A text that is one entry of the tables, or a code. "kr." is "kr". */
 function readOneMark(text: string): CurrencyMark | null {
-  const word = text.replace(/(?<=\p{L})\.$/u, "");
+  const word = withoutLastDot(text);
   const code = word === "Ft" ? "HUF" : CURRENCY_WORDS.get(fold(word));
   if (code) return { code };
   const capitals = word.toUpperCase();
@@ -151,6 +151,21 @@ function readMark(text: string): CurrencyMark | null {
 export function readCurrency(value: unknown): string | null {
   return readMark(String(value ?? ""))?.code ?? null;
 }
+
+const withoutLastDot = (word: string) => word.replace(/(?<=\p{L})\.$/u, "");
+
+/**
+ * What tells one currency word of a file from another: "kr", "KR" and "kr." are one. Capitals count
+ * where the app reads the two differently, as "TOP" is a currency and "top" is not.
+ * @param code What the app reads there, if it reads anything.
+ */
+export function currencyWordKey(word: string, code: string | null | undefined): string {
+  const folded = fold(withoutLastDot(word));
+  return (readMark(folded)?.code ?? null) === (code ?? null) ? folded : `${folded} = ${code ?? ""}`;
+}
+
+/** What tells one status word of a file from another: "On hold", "on_hold" and "ON  HOLD" are one. */
+export const statusWordKey = (word: string): string => fold(word);
 
 /** Whether what `readPrice` gave as `sign` can stand for this currency. */
 export function isSignOf(sign: string, code: string): boolean {
@@ -182,6 +197,8 @@ export type PriceRead = {
   currency?: string;
   /** A sign or word at the amount that several currencies share, such as "$" or "kr". */
   sign?: string;
+  /** The currency or sign as it stands at the amount, whether or not it is clear. */
+  written?: string;
   /** The price is a word such as "free" or "gift", which needs no currency. */
   isFree?: boolean;
 };
@@ -203,8 +220,8 @@ export function readPrice(value: unknown): PriceRead | undefined {
   const [first, second] = beside.map(readMark);
   const mark = first && second !== null ? (second ? agree(first, second) : first) : null;
   if (!mark) return undefined;
-  if (mark.code) return { amount, currency: mark.code };
-  return { amount, sign: beside.map((part) => withoutBrackets(part).replace(/\.$/, "")).join(" ") };
+  const written = beside.map((part) => withoutBrackets(part).replace(/\.$/, "")).join(" ");
+  return mark.code ? { amount, currency: mark.code, written } : { amount, sign: written, written };
 }
 
 /** The currency written next to an amount, as in "€12.50", "20 TL" or "USD 5". Null when there is none, or it isn't clear. */

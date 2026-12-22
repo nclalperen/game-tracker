@@ -32,17 +32,20 @@ import {
   type SteamRecentlyPlayed,
 } from "@/desktop/steamBridge";
 import {
+  applyPicks,
   extractTitle,
   findSteamLink,
   mergeGames,
   normalizeCurrencyCode,
   normalizeStatus,
+  NOT_SURE,
   parseAmount,
   readPrice,
   readPriceCurrency,
   rowsToEntities,
   type CsvTable,
   type FieldMap,
+  type FileWord,
   type Games,
   type IncomingRow,
   type Identity,
@@ -57,6 +60,7 @@ import {
 import { NotUnderstoodValues, UntitledRows } from "@/components/ImportGaps";
 import { ReadingChoice, ReadingNote, type Reading } from "@/components/ImportReading";
 import ImportReviewTable from "@/components/ImportReviewTable";
+import ImportWords from "@/components/ImportWords";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
 import { formatMoney } from "@/utils/currency";
@@ -98,11 +102,16 @@ type PreviewBundle = {
   /** What the rows of the file without a title do hold. */
   untitled?: IncomingRow[];
   notUnderstood?: NotUnderstood[];
+  /** The status and currency words of the file. */
+  words?: FileWord[];
   /** Library rows from the lines of a plain list that had no link. */
   withoutLink?: string[];
   /** How the rows are joined with the games that are there already. */
   merge: MergeOptions;
 };
+
+const NO_WORDS: FileWord[] = [];
+const NO_PICKS: ReadonlyMap<string, string> = new Map();
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
   const [step, setStep] = useState<Step>("source");
@@ -119,6 +128,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [chosenCurrency, setChosenCurrency] = useState<string | null | undefined>(undefined);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
   const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
+  /** What the user picked for words of the file, by the key of the word. Kept until there is another file. */
+  const [picks, setPicks] = useState(NO_PICKS);
   /** The library that the review is worked out from. Null until it is read. */
   const [ownGames, setOwnGames] = useState<Games | null>(null);
   const [useFileValues, setUseFileValues] = useState(false);
@@ -251,6 +262,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     setCsvText(null);
     setOtherFieldMap(null);
     setFieldMap({});
+    setPicks(NO_PICKS);
     setPreview(null);
     setPendingEnrichRows([]);
     setAutoStartEnrich(true);
@@ -339,6 +351,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setFileName(file.name);
       setCsvText(isJson ? null : text);
       setOtherFieldMap(null);
+      setPicks(NO_PICKS);
       showRows({ rows, isList: list });
     } catch (err: any) {
       if (pendingRead.current !== read) return;
@@ -597,13 +610,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
    * `merged` in something the review shows. What a look-up has found in the meantime is kept that way.
    */
   const handleImport = async () => {
-    if (!preview || !ownGames || !merged || importing || pendingRead.current) return;
+    if (!picked || !ownGames || !merged || importing || pendingRead.current) return;
     setImporting(true);
     setError(null);
     try {
       const { own, result, stopped } = await db.transaction("rw", db.identities, db.library, async () => {
         const own = await readOwnGames();
-        const result = mergePreview(preview, own, leftOut, useFileValues);
+        const result = mergePreview(picked, own, leftOut, useFileValues);
         const stopped = describeShown(result, own) !== describeShown(merged, ownGames);
         if (!stopped) {
           await db.identities.bulkPut(result.identities);
@@ -654,16 +667,33 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     setAutoStartEnrich(true);
   }, [pendingEnrichRows, snapshot.sessionId, start]);
 
+  const words = preview?.words ?? NO_WORDS;
+  /** `preview` as if the picked words stood in the file. A new `preview` would make the review read the library again. */
+  const picked = useMemo((): PreviewBundle | null => {
+    if (!preview) return null;
+    const { library, merge } = preview;
+    const rows = { library, statusUnknown: merge.statusUnknown ?? new Set<string>() };
+    const { library: pickedLibrary, statusUnknown } = applyPicks(rows, words, picks, priceCurrency);
+    return { ...preview, library: pickedLibrary, merge: { ...merge, statusUnknown } };
+  }, [preview, words, picks, priceCurrency]);
+  const pickWord = useCallback(
+    (key: string, meaning: string) => {
+      // What is being written is what was shown.
+      if (!importing) setPicks((before) => new Map(before).set(key, meaning));
+    },
+    [importing],
+  );
   const merged = useMemo(
-    () => (step === "review" && preview && ownGames ? mergePreview(preview, ownGames, leftOut, useFileValues) : null),
-    [step, preview, ownGames, leftOut, useFileValues],
+    () => (step === "review" && picked && ownGames ? mergePreview(picked, ownGames, leftOut, useFileValues) : null),
+    [step, picked, ownGames, leftOut, useFileValues],
   );
   const statusFromOtherRow = useMemo(
     () =>
-      preview && ownGames && merged?.repeated.length && preview.notUnderstood?.some(({ field }) => field === "status")
-        ? rowsWithStatusFromOther(preview, ownGames, leftOut, useFileValues)
+      picked && ownGames && merged?.repeated.length &&
+      words.some(({ key, field, reads }) => field === "status" && (picks.get(key) ?? reads) === NOT_SURE)
+        ? rowsWithStatusFromOther(picked, ownGames, leftOut, useFileValues)
         : new Set<string>(),
-    [preview, ownGames, merged, leftOut, useFileValues],
+    [picked, words, picks, ownGames, merged, leftOut, useFileValues],
   );
 
   /**
@@ -752,10 +782,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           <p className="text-sm text-zinc-600">Reading your library...</p>
         ) : null}
 
-        {step === "review" && preview && merged && (
+        {step === "review" && picked && merged && (
           <ReviewStep
-            preview={preview}
+            preview={picked}
             merged={merged}
+            picks={picks}
+            onPick={pickWord}
             statusFromOtherRow={statusFromOtherRow}
             reading={reading}
             onRead={readAgainAs}
@@ -1053,6 +1085,8 @@ function MapStep({
 function ReviewStep({
   preview,
   merged,
+  picks,
+  onPick,
   statusFromOtherRow,
   reading,
   onRead,
@@ -1067,9 +1101,12 @@ function ReviewStep({
   autoStart,
   onAutoStartChange,
 }: {
+  /** With the picks applied. */
   preview: PreviewBundle;
   /** What the import will do to the library. */
   merged: MergedGames;
+  picks: ReadonlyMap<string, string>;
+  onPick: (key: string, meaning: string) => void;
   /** Ids of rows whose status was not understood, but whose new game gets one from another row. */
   statusFromOtherRow: ReadonlySet<string>;
   /** How the file was read, if it can be read in two ways. */
@@ -1111,10 +1148,14 @@ function ReviewStep({
           : ""}
       </p>
       <UntitledRows rows={untitled} isList={reading === "list"} />
-      <NotUnderstoodValues
-        values={preview.notUnderstood ?? []}
+      <NotUnderstoodValues values={preview.notUnderstood ?? []} />
+      <ImportWords
+        words={preview.words ?? NO_WORDS}
+        picks={picks}
+        onPick={onPick}
         priceCurrency={priceCurrency}
         statusFromOtherRow={statusFromOtherRow}
+        keepsOwn={merged.knownGames > 0 && !useFileValues}
       />
 
       <div className="space-y-2 text-sm">

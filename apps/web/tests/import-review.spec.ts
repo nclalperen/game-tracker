@@ -27,6 +27,13 @@ async function choose(radio: Locator) {
 }
 const fileValues = (page: Page) => page.getByLabel("Use the file's values for games I already have");
 const listed = (page: Page, name: string) => page.getByRole("list", { name }).getByRole("listitem");
+/** The lines about the words of the file, each with what its menu says. */
+const wordLines = (page: Page) =>
+  page.getByRole("list", { name: "Words in the file" }).getByRole("listitem").evaluateAll((lines) =>
+    lines.map((line) => `${line.querySelector("p")!.textContent} [${line.querySelector("select")!.selectedOptions[0].label}]`),
+  );
+/** The menu of a word, as in `Status "On hold"`. */
+const menu = (page: Page, word: string) => page.getByRole("combobox", { name: word });
 // Each label also holds its options, so find the picker by the caption alone.
 const picker = (page: Page, caption: string) =>
   page.locator("label").filter({ has: page.getByText(caption, { exact: true }).and(page.locator("span")) }).locator("select");
@@ -218,12 +225,15 @@ test("the review names rows without a title and values it did not understand", a
   await expect(listed(page, "Rows without a title")).toHaveText(["Price: 5, Notes: no title here"]);
   await expect(listed(page, "Values not understood")).toHaveText([
     'Platform "Wii U": 1 row, taken as PC.',
-    'Status "Someday": 2 rows, new games get Backlog.',
     'Price "12€50": 1 row, new games get no price.',
     'Hours played "15-20": 1 row, new games get no hours.',
     'Price "-€5": 1 row, new games get no price.',
     'Price "TRY 5 (EUR 1)": 1 row, new games get no price.',
-    'Currency "kr", as in "5 kr": 1 price, taken as TRY.',
+  ]);
+  expect(await wordLines(page)).toEqual([
+    'Status "Someday": 2 rows, new games get Backlog. [Not sure]',
+    'Currency "kr", as in "5 kr": 1 price, taken as TRY. [Not sure]',
+    'Status "Beaten": 2 rows. [Beaten]',
   ]);
   expect((await readTable(page)).map((row) => row.slice(0, 5))).toEqual([
     ["A", "PC", "Backlog", "everyone", "-"],
@@ -472,13 +482,17 @@ test("the review says of a status what really happens to the game", async ({ pag
     ].join("\n"),
   );
   await next(page);
-  await expect(listed(page, "Values not understood")).toHaveText([
-    'Status "Retired": 2 rows, new games get Backlog, unless another row gives the status.',
-    'Currency "kr", as in "5 kr": 1 price, taken as TRY.',
-    'Status "Someday": 1 row, another row gives the status.',
-    'Status "On hold": 1 row, new games get Backlog.',
-    'Status "Paused": 1 row, new games get Backlog.',
+  await expect(listed(page, "Words in the file")).toHaveCount(7);
+  expect(await wordLines(page)).toEqual([
+    'Status "Retired": 2 rows, new games get Backlog, unless another row gives the status. [Not sure]',
+    'Currency "kr", as in "5 kr": 1 price, taken as TRY. [Not sure]',
+    'Status "Someday": 1 row, another row gives the status. [Not sure]',
+    'Status "On hold": 1 row, new games get Backlog. [Not sure]',
+    'Status "Paused": 1 row, new games get Backlog. [Not sure]',
+    'Status "Beaten": 1 row. [Beaten]',
+    'Status "Playing": 1 row. [Playing]',
   ]);
+  await expect(listed(page, "Values not understood")).toHaveCount(0);
   const shown = await readTable(page);
   expect(shown.map(([title, , status, , price]) => [title, status, price])).toEqual([
     ["Hades", "Beaten", "-"],
@@ -511,9 +525,13 @@ test("a status is read only when the whole cell is a known word, and named other
     ].join("\n"),
   );
   await next(page);
-  await expect(listed(page, "Values not understood")).toHaveText(
-    ["Played", "Unfinished", "Completed 40%", "✅ Done", "Playing (PC)"].map((word) => `Status "${word}": 1 row, new games get Backlog.`),
-  );
+  await expect(listed(page, "Words in the file")).toHaveCount(10);
+  expect(await wordLines(page)).toEqual([
+    ...["Played", "Unfinished", "Completed 40%", "✅ Done", "Playing (PC)"].map((word) => `Status "${word}": 1 row, new games get Backlog. [Not sure]`),
+    ...[["Unplayed", "Backlog"], ["To be Played", "Backlog"], ["Completed", "Beaten"], ["IN_PROGRESS", "Playing"], ["Dropped", "Abandoned"]].map(
+      ([word, status]) => `Status "${word}": 1 row. [${status}]`,
+    ),
+  ]);
   const shown = await readTable(page);
   expect(shown.map(([title, , status]) => `${title} ${status}`)).toEqual([
     "A Backlog", "B Backlog", "C Beaten", "D Playing", "E Abandoned", "F Backlog", "G Backlog", "H Backlog", "I Backlog", "J Backlog", "K Backlog",
@@ -540,9 +558,13 @@ test("a price that says more than an amount is named, whatever the file's curren
   );
   await page.getByLabel("Prices with no currency of their own are in").selectOption("TRY");
   await next(page);
-  await expect(listed(page, "Values not understood")).toHaveText([
-    ...["20 (EUR, Steam)", "50% of €20", "$9.99 50% off", "9.99 all in", "1.299.90"].map((price) => `Price "${price}": 1 row, new games get no price.`),
-    'Currency "$", as in "20 ($)": 1 price, taken as TRY.',
+  await expect(listed(page, "Values not understood")).toHaveText(
+    ["20 (EUR, Steam)", "50% of €20", "$9.99 50% off", "9.99 all in", "1.299.90"].map((price) => `Price "${price}": 1 row, new games get no price.`),
+  );
+  expect(await wordLines(page)).toEqual([
+    'Currency "$", as in "20 ($)": 1 price, taken as TRY. [Not sure]',
+    'Currency "Euro", as in "5 Euro": 1 price. [Euro (EUR)]',
+    'Currency "lira", as in "19.99 lira": 1 price. [Turkish Lira (TRY)]',
   ]);
   const shown = await readTable(page);
   expect(shown.map((row) => row[4])).toEqual(["-", "-", "-", "-", "-", "€5", "₺19.99", "₺20", "₺7"]);
@@ -848,3 +870,314 @@ test("the focus is visible after a new step by keyboard, and not after one by mo
   await expect(step("Enrich metadata")).toBeFocused();
   expect(await ring(step("Enrich metadata"))).toBe(true);
 });
+
+const WORDS_FILE = [
+  "Title,Platform,Status,Price,Currency,Hours played",
+  "A,PC,On hold,5 kr,TRY,1",
+  "B,PC,on_hold,6 kr,,",
+  "C,Wii U,ON  HOLD,€7,,x",
+  "D,PC,Beaten,Game Pass,,",
+  "E,PC,Beaten,8,TOP,",
+  "F,PC,Someday,9,top,",
+  "G,PC,,free,EUR,",
+].join("\n");
+
+test("the review lists each status and currency word once, unknown ones first", async ({ page }) => {
+  await chooseFile(page, WORDS_FILE);
+  await next(page);
+  await expect(listed(page, "Words in the file")).toHaveCount(7);
+  expect(await wordLines(page)).toEqual([
+    'Status "On hold": 3 rows, new games get Backlog. [Not sure]',
+    'Currency "kr", as in "5 kr": 2 prices, taken as the currency column says, the others kept without a currency. [Not sure]',
+    'Status "Someday": 1 row, new games get Backlog. [Not sure]',
+    'Currency "top": 1 price, kept without a currency. [Not sure]',
+    'Status "Beaten": 2 rows. [Beaten]',
+    'Currency "€", as in "€7": 1 price. [Euro (EUR)]',
+    'Currency "TOP": 1 price. [Tongan Paʻanga (TOP)]',
+  ]);
+  await expect(
+    page.getByText('The app doesn\'t know 4 words of your file. Pick what they mean, or leave them at "Not sure". The words it knows follow, filled in.', { exact: true }),
+  ).toBeVisible();
+  await expect(listed(page, "Values not understood")).toHaveText([
+    'Platform "Wii U": 1 row, taken as PC.',
+    'Hours played "x": 1 row, new games get no hours.',
+    'Price "Game Pass": 1 row, new games get no price.',
+  ]);
+
+  // A pick stands in the menu, ends the line after the number, and leaves the order as it is.
+  await menu(page, 'Status "On hold"').selectOption("Abandoned");
+  await menu(page, 'Currency "kr"').selectOption("No currency");
+  await menu(page, 'Status "Beaten"').selectOption("Not sure");
+  expect((await wordLines(page)).slice(0, 5)).toEqual([
+    'Status "On hold": 3 rows. [Abandoned]',
+    'Currency "kr", as in "5 kr": 2 prices. [No currency]',
+    'Status "Someday": 1 row, new games get Backlog. [Not sure]',
+    'Currency "top": 1 price, kept without a currency. [Not sure]',
+    'Status "Beaten": 2 rows, new games get Backlog. [Not sure]',
+  ]);
+  const shown = await readTable(page);
+  expect(shown.map((row) => [row[0], row[2], row[4]])).toEqual([
+    ["A", "Abandoned", "5 (no currency)"],
+    ["B", "Abandoned", "6 (no currency)"],
+    ["C", "Abandoned", "€7"],
+    ["D", "Backlog", "-"],
+    ["E", "Backlog", expect.stringMatching(/^TOP\s8$/)],
+    ["F", "Backlog", "9 (no currency)"],
+    ["G", "Backlog", "€0"],
+  ]);
+});
+
+/** Everything the library holds, without the ids that are made up at each import. */
+async function readAll(page: Page) {
+  const { identities, library } = await dumpStores(page);
+  const games = new Map(identities.map((game) => [game.id, game]));
+  return library
+    .map(({ id, identityId, ...entry }) => {
+      const { id: gameId, ...game } = games.get(identityId)!;
+      return JSON.parse(JSON.stringify({ own: String(id).startsWith("entry-") && [id, gameId], entry, game }));
+    })
+    .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+}
+
+const OWN_GAMES = [
+  { id: "own", title: "Own", status: "Playing", price: 3, currencyCode: "GBP" },
+  { id: "bare", title: "Bare", status: "Owned" },
+  { id: "same", title: "Same", status: "Owned", price: 5 },
+];
+
+for (const useFile of [false, true]) {
+  for (const inTRY of [false, true]) {
+    test(`a pick counts as if the word stood in the file, ${useFile ? "with" : "without"} the file's values${inTRY ? ", with TRY for the file" : ""}`, async ({ page }) => {
+      test.slow(); // Four imports, one after the other.
+      const rows = (hold: string, kr: (amount: number) => string, xyz: string, complete: string, dollar: string) =>
+        [
+          "Title,Status,Price,Currency",
+          `New,${hold},${kr(5)},TRY`,
+          `Other,${complete},${kr(6)},`,
+          `Own,${hold},7,${xyz}`,
+          `Bare,${hold},${kr(8)},EUR`,
+          `Same,Someday,${kr(5)},`,
+          `Joined,Someday,${dollar},`,
+          `Joined,${hold},free,`,
+          `Joined 2,${hold},,`,
+          `Joined 2,Playing,€9,USD`,
+          `Free,${complete},gift,EUR`,
+          `Plain,,10,`,
+          `Fits,,$5,USD`,
+        ].join("\n");
+      const run = async (file: string, act: () => Promise<void>) => {
+        await page.goto("/");
+        await page.evaluate(async () => {
+          const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+          await db.library.clear();
+          await db.identities.clear();
+          await db.settings.clear();
+        });
+        await putGames(page, OWN_GAMES);
+        await chooseFile(page, file);
+        if (inTRY) await page.getByLabel("Prices with no currency of their own are in").selectOption("TRY");
+        await next(page);
+        if (useFile) await fileValues(page).check();
+        await act();
+        const shown = await readTable(page);
+        await finish(page);
+        return { shown, saved: await readAll(page) };
+      };
+      const picked = await run(rows("On hold", (n) => `${n} kr`, "XYZ", "Complete", "$4"), async () => {
+        await menu(page, 'Status "On hold"').selectOption("Abandoned");
+        await menu(page, 'Currency "kr"').selectOption("SEK");
+        await menu(page, 'Currency "XYZ"').selectOption("USD");
+        await menu(page, 'Status "Complete"').selectOption("Owned");
+        await menu(page, 'Currency "$"').selectOption("CAD");
+      });
+      const rewritten = await run(rows("Abandoned", (n) => `${n} SEK`, "USD", "Owned", "4 CAD"), async () => {});
+      expect(picked).toEqual(rewritten);
+      expect(picked.shown.find(([title]) => title === "Own")![2]).toBe(useFile ? "Abandoned" : "Playing");
+      expect(picked.shown.find(([title]) => title === "New")![4]).toMatch(/^SEK\s5$/);
+
+      // Left alone, or set back, the words change nothing.
+      const untouched = await run(rows("On hold", (n) => `${n} kr`, "XYZ", "Complete", "$4"), async () => {});
+      const setBack = await run(rows("On hold", (n) => `${n} kr`, "XYZ", "Complete", "$4"), async () => {
+        for (const [word, there, back] of [['Status "On hold"', "Beaten", "Not sure"], ['Currency "kr"', "SEK", "Not sure"], ['Status "Complete"', "Not sure", "Beaten"]]) {
+          await menu(page, word).selectOption(there);
+          await menu(page, word).selectOption(back);
+        }
+      });
+      expect(setBack).toEqual(untouched);
+      expect(untouched.shown.find(([title]) => title === "New")!.slice(2)).toEqual(["Backlog", "everyone", "₺5", "-"]);
+    });
+  }
+}
+
+test("a price set to no currency stays without one, also with a currency chosen for the file", async ({ page }) => {
+  await chooseFile(page, "Title,Price,Currency\nA,5 kr,\nB,6 kr,TRY\nC,€7,\nD,8,");
+  await page.getByLabel("Prices with no currency of their own are in").selectOption("TRY");
+  await next(page);
+  expect(await wordLines(page)).toEqual([
+    'Currency "kr", as in "5 kr": 2 prices, taken as TRY. [Not sure]',
+    'Currency "€", as in "€7": 1 price. [Euro (EUR)]',
+  ]);
+  await menu(page, 'Currency "kr"').selectOption("No currency");
+  await menu(page, 'Currency "€"').selectOption("No currency");
+  const shown = await readTable(page);
+  expect(shown.map((row) => row[4])).toEqual(["5 (no currency)", "6 (no currency)", "7 (no currency)", "₺8"]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+});
+
+test("picks stay until there is another file, and the menu keeps the focus", async ({ page }) => {
+  await chooseFile(page, "Title,Status,Other status,Price\nHades,On hold,Paused,5 kr\nFez,Beaten,On hold,€6");
+  await next(page);
+  const hold = menu(page, 'Status "On hold"');
+  await expect(hold).toBeVisible();
+  // Watch for the message that stands there while the library is read again.
+  await page.evaluate(() => {
+    const seen = Object.assign(window, { __reading: 0 });
+    new MutationObserver(() => {
+      if (document.querySelector("dialog")?.textContent?.includes("Reading your library")) seen.__reading++;
+    }).observe(document.querySelector("dialog")!, { childList: true, subtree: true, characterData: true });
+  });
+  await hold.focus();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(hold).toHaveValue("Playing");
+  await expect(hold).toBeFocused();
+  await hold.selectOption("Abandoned");
+  await menu(page, 'Currency "kr"').selectOption("SEK");
+  await expect(hold).toBeFocused();
+  expect(await page.evaluate(() => (window as unknown as { __reading: number }).__reading)).toBe(0);
+  const picked = await wordLines(page);
+  const isKept = async () => {
+    await expect(listed(page, "Words in the file")).toHaveCount(picked.length);
+    expect(await wordLines(page)).toEqual(picked);
+    expect((await readTable(page)).map((row) => row[2])).toEqual(["Abandoned", "Beaten"]);
+  };
+
+  await back(page);
+  await next(page);
+  await isKept();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await openImport(page);
+  await isKept();
+
+  await back(page);
+  await picker(page, "Status").selectOption("Other status");
+  await next(page);
+  expect((await wordLines(page)).filter((line) => line.startsWith("Status"))).toEqual([
+    'Status "Paused": 1 row, new games get Backlog. [Not sure]',
+    'Status "On hold": 1 row. [Abandoned]',
+  ]);
+  await back(page);
+  await picker(page, "Status").selectOption("Status");
+  await choose(asList(page));
+  await next(page);
+  await expect(listed(page, "Words in the file")).toHaveCount(0);
+  await back(page);
+  await choose(asTable(page));
+  await next(page);
+  await isKept();
+
+  // Another file starts afresh, also one with the same words.
+  await back(page);
+  await back(page);
+  await giveFile(page, "Title,Status,Price\nTunic,On hold,7 kr");
+  await expect(picker(page, "Status")).toHaveValue("Status");
+  await next(page);
+  await expect(menu(page, 'Status "On hold"')).toBeVisible();
+  expect(await wordLines(page)).toEqual([
+    'Status "On hold": 1 row, new games get Backlog. [Not sure]',
+    'Currency "kr", as in "7 kr": 1 price, kept without a currency. [Not sure]',
+  ]);
+});
+
+test("a library that changes after a pick stops the import once, and the pick stays", async ({ page }) => {
+  await page.goto("/");
+  await putGames(page, [{ id: "a", title: "Tunic" }]);
+  await chooseFile(page, "Title,Status,Price\nTunic,On hold,5 kr\nFez,On hold,6 kr");
+  await next(page);
+  await expect(page.getByText('Games you already have keep what you have, unless you tick "Use the file\'s values" below.')).toBeVisible();
+  await menu(page, 'Status "On hold"').selectOption("Abandoned");
+  await menu(page, 'Currency "kr"').selectOption("EUR");
+  expect((await readTable(page)).map((row) => row.slice(2, 5))).toEqual([["Owned", "everyone", "€5"], ["Abandoned", "everyone", "€6"]]);
+
+  await putGames(page, [{ id: "a", title: "Tunic", price: 33, currencyCode: "TRY" }]);
+  const before = await dumpStores(page);
+  await importRows(page).click();
+  await expect(libraryChanged(page)).toBeVisible();
+  expect(await dumpStores(page)).toEqual(before);
+  expect(await wordLines(page)).toEqual(['Status "On hold": 2 rows. [Abandoned]', 'Currency "kr", as in "5 kr": 2 prices. [Euro (EUR)]']);
+  const shown = await readTable(page);
+  expect(shown.map((row) => row.slice(2, 5))).toEqual([["Owned", "everyone", "₺33"], ["Abandoned", "everyone", "€6"]]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+});
+
+test("a pick while the import is being written changes nothing", async ({ page }) => {
+  await chooseFile(page, "Title,Status\nHades,On hold");
+  await next(page);
+  await menu(page, 'Status "On hold"').selectOption("Abandoned");
+  // Hold the library, so that the import has to wait.
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const state = Object.assign(window, { __hold: true });
+    await new Promise<void>((held) => {
+      void db.transaction("rw", db.identities, db.library, async () => {
+        held();
+        while (state.__hold) await db.library.count();
+      });
+    });
+  });
+  await importRows(page).click();
+  await expect(page.getByRole("button", { name: "Importing..." })).toBeVisible();
+  await menu(page, 'Status "On hold"').selectOption("Beaten");
+  await expect(menu(page, 'Status "On hold"')).toHaveValue("Abandoned");
+  await page.evaluate(() => Object.assign(window, { __hold: false }));
+  await expect(page.getByText("ready for enrichment")).toBeVisible();
+  expect((await dumpStores(page)).library).toMatchObject([{ status: "Abandoned" }]);
+});
+
+for (const width of [1280, 375]) {
+  test(`60 unknown words can be read and picked by keyboard at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 720 });
+    const long = "x".repeat(200);
+    const words = [long, ...Array.from({ length: 59 }, (_, index) => `Own word ${index}`)];
+    await chooseFile(page, `Title,Status\n${words.map((word, index) => `Game ${index},${word}`).join("\n")}`);
+    await next(page);
+    const list = page.getByRole("list", { name: "Words in the file" });
+    const menus = list.getByRole("combobox");
+    await expect(menus).toHaveCount(60);
+    const wide = () =>
+      page.evaluate(() =>
+        [document.documentElement, ...document.querySelectorAll("dialog, dialog [role=group], ul[aria-label='Words in the file'], ul[aria-label='Words in the file'] *")]
+          .filter((element) => element.tagName !== "OPTION" && element.scrollWidth > element.clientWidth + 1 && element.clientWidth > 0)
+          .map((element) => element.outerHTML.slice(0, 80)),
+      );
+    expect(await wide()).toEqual([]);
+
+    await menus.first().focus();
+    for (let index = 0; index < 60; index++) {
+      const field = menus.nth(index);
+      await expect(field).toBeFocused();
+      const seen = await field.evaluate((element) => {
+        const ring = getComputedStyle(element);
+        const room = parseFloat(ring.outlineWidth) + parseFloat(ring.outlineOffset);
+        const box = element.getBoundingClientRect();
+        const [frame, step] = [element.closest("ul")!, element.closest("[role=group]")!].map((parent) => parent.getBoundingClientRect());
+        return {
+          ring: ring.outlineStyle !== "none",
+          whole: box.top - room >= Math.max(frame.top, step.top) - 1 && box.bottom + room <= Math.min(frame.bottom, step.bottom, innerHeight) + 1,
+        };
+      });
+      expect([index, seen]).toEqual([index, { ring: true, whole: true }]);
+      await page.keyboard.press("ArrowDown");
+      await expect(field).toHaveValue("Backlog");
+      await page.keyboard.press("Tab");
+    }
+    // Each line fits in the box, so it can be read whole.
+    const tallest = await list.evaluate((element) => Math.max(...[...element.children].map((line) => line.clientHeight)) - element.clientHeight);
+    expect(tallest).toBeLessThanOrEqual(0);
+    await expect(list.getByText(long)).toHaveCount(1);
+    expect(await wide()).toEqual([]);
+  });
+}

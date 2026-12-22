@@ -3,6 +3,7 @@ import type { LibraryItem, Identity, Platform, Status } from "./types";
 import { nanoid } from "./uid";
 import {
   currencyInPrice,
+  currencyWordKey,
   isNoValue,
   isSignOf,
   normalizePlatform,
@@ -11,6 +12,7 @@ import {
   parseHours,
   readCurrency,
   readPrice,
+  statusWordKey,
 } from "./normalize";
 
 export type IncomingRow = Record<string, string>;
@@ -91,6 +93,62 @@ export type NotUnderstood = {
   rowIds: string[];
 };
 
+/** What a word of the file can be set to besides a status or a currency code. */
+export const NOT_SURE = "not sure";
+export const NO_CURRENCY = "no currency";
+
+/** A status or currency word of the file, and the rows that have it. Every price counts at one word only. */
+export type FileWord = {
+  /** The same for each spelling that is one word, in every file. */
+  key: string;
+  field: "status" | "currencyCode";
+  /** The first spelling. */
+  word: string;
+  /** For a currency written next to an amount: the first such price in full, as in "5 kr". */
+  example?: string;
+  /** The status or currency code that the app reads, or `NOT_SURE`. */
+  reads: string;
+  /** The library rows that have it. */
+  rowIds: string[];
+  /** For a currency written next to an amount: what the currency column says there, by row. It counts at `NOT_SURE`. */
+  inColumn: ReadonlyMap<string, string>;
+};
+
+/** What the picks change: the rows, and which of them have no status that counts. */
+export type PickedRows = { library: LibraryItem[]; statusUnknown: ReadonlySet<string> };
+
+/**
+ * The rows as they would be if the picked words stood in the file. `picks` goes by the key of a word;
+ * a word without a pick stays as the app reads it. Nothing that is passed in is changed.
+ * @param priceCurrency What a price without a currency of its own gets.
+ */
+export function applyPicks(
+  rows: PickedRows,
+  words: FileWord[],
+  picks: ReadonlyMap<string, string>,
+  priceCurrency: string | null,
+): PickedRows {
+  const changes = new Map<string, Partial<LibraryItem>>();
+  const statusUnknown = new Set(rows.statusUnknown);
+  for (const { key, field, reads, rowIds, inColumn } of words) {
+    const pick = picks.get(key) ?? reads;
+    if (pick === reads) continue;
+    for (const id of rowIds) {
+      if (field === "status") {
+        if (pick === NOT_SURE) statusUnknown.add(id);
+        else statusUnknown.delete(id);
+        changes.set(id, { ...changes.get(id), status: pick === NOT_SURE ? "Backlog" : (pick as Status) });
+      } else {
+        const unsure = inColumn.get(id) ?? priceCurrency ?? undefined;
+        const currencyCode = pick === NOT_SURE ? unsure : pick === NO_CURRENCY ? undefined : pick;
+        changes.set(id, { ...changes.get(id), currencyCode });
+      }
+    }
+  }
+  if (!changes.size) return rows;
+  return { library: rows.library.map((item) => ({ ...item, ...changes.get(item.id) })), statusUnknown };
+}
+
 /** A cell as it is shown to the user. JSON files can hold objects. */
 function showCell(value: unknown): string {
   const text = String(value ?? "").trim();
@@ -101,7 +159,9 @@ function showCell(value: unknown): string {
  * Turn rows into games. `skipped` counts the rows without a title, and `untitled` holds
  * their cells that are not empty. In a plain list, `withoutLink` holds the ids of the
  * library rows whose line had no link, as those may be headings. `notUnderstood` lists
- * the values that were passed over; those that differ only in capitals are one.
+ * the values that were passed over; those that differ only in capitals are one. `words`
+ * holds each status and currency word: first those the app doesn't know, then the others,
+ * and the most frequent first.
  */
 export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = false) {
   const identities: Identity[] = [];
@@ -132,6 +192,25 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
         ...(takenAs ? { takenAs } : {}),
       });
     }
+  };
+  const words = new Map<string, FileWord & { inColumn: Map<string, string> }>();
+  const addWord = (
+    rowId: string,
+    field: FileWord["field"],
+    text: string,
+    reads: string | null | undefined,
+    { example, inColumn }: { example?: string; inColumn?: string | null } = {},
+  ) => {
+    if (!text) return;
+    const key = `${field} ${field === "status" ? statusWordKey(text) : currencyWordKey(text, reads)}`;
+    let word = words.get(key);
+    if (!word) {
+      word = { key, field, word: text, reads: reads ?? NOT_SURE, rowIds: [], inColumn: new Map() };
+      words.set(key, word);
+    }
+    word.rowIds.push(rowId);
+    if (example) word.example ??= example;
+    if (inColumn) word.inColumn.set(rowId, inColumn);
   };
   const identitiesByKey = new Map<string, Identity>();
   // JSON files can hold numbers, so every cell is read as text.
@@ -172,6 +251,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     // Status / member
     const knownStatus = normalizeStatus(cell(r, map.status));
     if (!knownStatus) addNotUnderstood(id, "status", shown(r, map.status));
+    addWord(id, "status", shown(r, map.status), knownStatus);
     const status: Status = knownStatus ?? "Backlog";
     const memberId = cell(r, map.memberId) || "everyone";
 
@@ -195,6 +275,12 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
       else if (paid.sign && !isSignOf(paid.sign, currencyCode)) {
         addNotUnderstood(id, "currencyCode", paid.sign, { example, takenAs: currencyCode });
       }
+
+      // The word that settles the currency, or else the one to ask about.
+      const inColumn = readCurrency(cell(r, map.currencyCode));
+      const columnSettles = inColumn ? !paid.sign || isSignOf(paid.sign, inColumn) : named || !paid.sign;
+      if (paid.currency || !columnSettles) addWord(id, "currencyCode", paid.written ?? "", paid.currency, { example, inColumn });
+      else addWord(id, "currencyCode", named, inColumn);
     }
     const playedHours = parseHours(cell(r, map.playedHours));
     if (playedHours == null) addNotUnderstood(id, "playedHours", shown(r, map.playedHours));
@@ -221,6 +307,15 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     });
   }
 
-  return { identities, library, skipped: untitled.length, untitled, withoutLink, notUnderstood: [...notUnderstood.values()] };
+  const isKnown = ({ reads }: FileWord) => Number(reads !== NOT_SURE);
+  return {
+    identities,
+    library,
+    skipped: untitled.length,
+    untitled,
+    withoutLink,
+    notUnderstood: [...notUnderstood.values()],
+    words: [...words.values()].sort((a, b) => isKnown(a) - isKnown(b) || b.rowIds.length - a.rowIds.length) as FileWord[],
+  };
 }
 

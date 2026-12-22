@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCSVTable } from "../src/csv";
-import { extractTitle, findSteamLink, rowsToEntities } from "../src/importers";
+import { applyPicks, extractTitle, findSteamLink, NO_CURRENCY, NOT_SURE, rowsToEntities } from "../src/importers";
 import { mergeGames, type MergeOptions } from "../src/matchLibrary";
 import { cleanSearchTitle, currencyInPrice, normalizeCurrencyCode, normalizeStatus, parseAmount, parseHours, pricePerHour, USUAL_CURRENCIES } from "../src/normalize";
 
@@ -582,6 +582,69 @@ describe("the currencies and prices people write", () => {
   it("reads hours and scores as before", () => {
     const { library } = rowsToEntities([{ t: "A", h: "1.299.90", o: "1.2.90" }], { title: "t", playedHours: "h", ocScore: "o" });
     expect(library[0]).toMatchObject({ playtimeForeverMin: 129990 * 60, ocScore: 1290 });
+  });
+});
+
+describe("the status and currency words of a file", () => {
+  const map = { title: "t", status: "s", price: "p", currencyCode: "c" };
+  type Cells = { s?: string; p?: string; c?: string };
+  const read = (rows: Cells[]) => rowsToEntities(rows.map((cells, at) => ({ t: `Game ${at}`, ...cells }) as Record<string, string>), map);
+  /** Each word, its number of rows and what the app reads, with the price it stands at. */
+  const words = (...rows: Cells[]) =>
+    read(rows).words.map(({ word, rowIds, reads, example }) => `${word} ${rowIds.length} ${reads}${example ? ` (${example})` : ""}`);
+
+  it("lists each once: those the app doesn't know first, then the known ones, the most frequent first", () => {
+    const rows = [{ s: "Beaten" }, { s: "Someday" }, { s: "On hold" }, { s: "Playing" }, { s: "on_hold" }, { s: "ON  HOLD" }, { s: "beaten" }, { s: "" }, { s: "-" }];
+    expect(words(...rows)).toEqual(["On hold 3 not sure", "Someday 1 not sure", "Beaten 2 Beaten", "Playing 1 Playing"]);
+    const { words: found, library } = read(rows);
+    expect(found[0].rowIds).toEqual([2, 4, 5].map((at) => library[at].id));
+  });
+
+  it("tells words apart whose capitals make the difference", () => {
+    expect(words({ p: "5", c: "TOP" }, { p: "5", c: "top" }, { p: "5", c: "Top" })).toEqual(["top 2 not sure", "TOP 1 TOP"]);
+    expect(words({ p: "5", c: "ŞEK" }, { p: "5", c: "sek" }, { p: "5", c: "SEK" }, { p: "5 Ft" }, { p: "5", c: "FT" })).toEqual([
+      "ŞEK 1 not sure", "FT 1 not sure", "sek 2 SEK", "Ft 1 HUF (5 Ft)",
+    ]);
+  });
+
+  it("counts each price at the word that settles it, or at the one to ask about", () => {
+    const { words: found, library } = read([{ p: "5 kr", c: "TRY" }, { p: "6 kr" }, { p: "7", c: "kr." }]);
+    expect(found).toMatchObject([{ word: "kr", example: "5 kr", reads: NOT_SURE, rowIds: library.map(({ id }) => id) }]);
+    expect([...found[0].inColumn]).toEqual([[library[0].id, "TRY"]]);
+    expect(words({ p: "5 kr", c: "SEK" })).toEqual(["SEK 1 SEK"]);
+    expect(words({ p: "€5", c: "USD" }, { p: "5", c: "€" }, { p: "€5 EUR" })).toEqual(["€ 2 EUR (€5)", "€ EUR 1 EUR (€5 EUR)"]);
+    expect(words({ p: "$5", c: "XYZ" }, { p: "5", c: "xyz" })).toEqual(["XYZ 2 not sure"]);
+  });
+
+  it("leaves out what has no price to pay, no currency or no title", () => {
+    expect(words({ p: "free", c: "EUR" }, { p: "gift", c: "kr" }, { p: "€20 (sale)", c: "XYZ" }, { p: "", c: "kr" }, { p: "5" })).toEqual([]);
+    expect(rowsToEntities([{ t: "", s: "Someday" }], map).words).toEqual([]);
+  });
+
+  it("finds none in the example file", () => {
+    const { rows, headers } = parseCSVTable(readFileSync(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8"));
+    expect(rowsToEntities(rows, { title: headers[0] }, true).words).toEqual([]);
+  });
+
+  it("applies a pick as if the app's own word stood in the file, also beside a file's currency", () => {
+    const rows = [{ s: "On hold", p: "5 kr", c: "TRY" }, { s: "Beaten", p: "5 kr" }, { s: "on_hold", p: "€7", c: "USD" }, { p: "8" }, { s: "Beaten", p: "free", c: "EUR" }];
+    const { library, words: found } = read(rows);
+    for (const item of library) if (item.price != null) item.currencyCode ??= "TRY";
+    const before = structuredClone(library);
+    const statusUnknown = new Set([0, 2, 3].map((at) => library[at].id));
+    const apply = (picks: Record<string, string>) => {
+      const byKey = new Map(Object.entries(picks).map(([word, meaning]) => [found.find((entry) => entry.word === word)!.key, meaning]));
+      const result = applyPicks({ library, statusUnknown }, found, byKey, "TRY");
+      return result.library.map(({ id, status, currencyCode }) => `${status}${result.statusUnknown.has(id) ? "?" : ""} ${currencyCode ?? "-"}`);
+    };
+    const untouched = ["Backlog? TRY", "Beaten TRY", "Backlog? EUR", "Backlog? TRY", "Beaten EUR"];
+    expect(apply({})).toEqual(untouched);
+    expect(apply({ "On hold": NOT_SURE, kr: NOT_SURE })).toEqual(untouched);
+    expect(apply({ "On hold": "Abandoned", kr: "SEK" })).toEqual(["Abandoned SEK", "Beaten SEK", "Abandoned EUR", "Backlog? TRY", "Beaten EUR"]);
+    expect(apply({ kr: NO_CURRENCY })).toEqual(["Backlog? -", "Beaten -", "Backlog? EUR", "Backlog? TRY", "Beaten EUR"]);
+    // A known word that is not sure after all is like one the app doesn't know: the column counts, then the file's currency.
+    expect(apply({ Beaten: NOT_SURE, "€": NOT_SURE })).toEqual(["Backlog? TRY", "Backlog? TRY", "Backlog? USD", "Backlog? TRY", "Backlog? EUR"]);
+    expect(library).toEqual(before);
   });
 });
 
