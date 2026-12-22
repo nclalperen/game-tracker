@@ -350,6 +350,26 @@ describe("what a file holds that is not taken along", () => {
     ).toEqual([]);
   });
 
+  it("joins values that differ only in capitals, and tells which rows have them", () => {
+    const { library, notUnderstood: values } = rowsToEntities([row({ Status: "Completed" }), row({ Title: "B", Status: "completed" })], map);
+    expect(values).toEqual([{ field: "status", value: "Completed", count: 2, rowIds: library.map(({ id }) => id) }]);
+  });
+
+  it("names a currency at the price that the currency column overrules, unless the two agree", () => {
+    const taken = (Price: string, Currency: string) =>
+      rowsToEntities([row({ Price, Currency })], map).notUnderstood.map(({ value, example, takenAs }) => [value, example, takenAs]);
+    expect(taken("5 Euro", "TRY")).toEqual([["Euro", "5 Euro", "TRY"]]);
+    expect(taken("$5", "TRY")).toEqual([["$", "$5", "TRY"]]);
+    for (const [price, currency] of [["5 Euro", "EUR"], ["$5", "CAD"], ["100 kr", "SEK"], ["5", "TRY"], ["\u20ac5", "TRY"]]) {
+      expect(taken(price, currency)).toEqual([]);
+    }
+  });
+
+  it("shows nested values of a JSON file as text", () => {
+    const nested = { Title: "", Notes: { score: 9 }, Tags: ["a", "b"] } as unknown as Record<string, string>;
+    expect(rowsToEntities([nested], map).untitled).toEqual([{ Notes: '{"score":9}', Tags: "a,b" }]);
+  });
+
   it("gives what the rows without a title hold", () => {
     const { untitled, skipped } = rowsToEntities([row({}), row({ Title: "https://a.example/1", Price: "5" }), row({ Title: "", Status: "Owned" })], map);
     expect(untitled).toEqual([{ Title: "https://a.example/1", Price: "5" }, { Status: "Owned" }]);

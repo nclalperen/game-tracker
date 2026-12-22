@@ -75,13 +75,17 @@ export function readPriceCurrency(row: IncomingRow, map: FieldMap): string | nul
   );
 }
 
-/** A value of the file that means nothing to the app, and the number of rows that have it. */
+/** A value of the file that means nothing to the app, in the first spelling, and the number of rows that have it. */
 export type NotUnderstood = {
   field: "status" | "platform" | "price" | "currencyCode" | "playedHours";
   value: string;
   count: number;
   /** For a currency written next to an amount: the first such price in full, as in "5 Euro". */
   example?: string;
+  /** For a currency written next to an amount: what the currency column says, which counts instead. */
+  takenAs?: string;
+  /** The library rows that have it. */
+  rowIds: string[];
 };
 
 /** What stands next to the amount in a price: "Euro" in "5 Euro", "$" in "$5". Empty for a bare number. */
@@ -90,11 +94,33 @@ function markInPrice(price: string): string {
   return /[\p{L}\p{Sc}]/u.test(mark) ? mark : "";
 }
 
+const agreeingMarks = new Map<string, boolean>();
+
+/** Whether a mark next to an amount can stand for the currency: "$" for USD and CAD, "Euro" for EUR. */
+function agrees(mark: string, code: string): boolean {
+  const key = `${mark} ${code}`;
+  let known = agreeingMarks.get(key);
+  if (known === undefined) {
+    const sign = new Intl.NumberFormat("en", { style: "currency", currency: code, currencyDisplay: "narrowSymbol" })
+      .formatToParts(0)
+      .find(({ type }) => type === "currency")?.value;
+    known = mark.toLowerCase() === sign?.toLowerCase() || mark.toUpperCase().startsWith(code);
+    agreeingMarks.set(key, known);
+  }
+  return known;
+}
+
+/** A cell as it is shown to the user. JSON files can hold objects. */
+function showCell(value: unknown): string {
+  const text = String(value ?? "").trim();
+  return typeof value === "object" && text.includes("[object ") ? JSON.stringify(value) : text;
+}
+
 /**
  * Turn rows into games. `skipped` counts the rows without a title, and `untitled` holds
  * their cells that are not empty. In a plain list, `withoutLink` holds the ids of the
  * library rows whose line had no link, as those may be headings. `notUnderstood` lists
- * the values that were passed over.
+ * the values that were passed over; those that differ only in capitals are one.
  */
 export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = false) {
   const identities: Identity[] = [];
@@ -102,31 +128,49 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
   const withoutLink: string[] = [];
   const untitled: IncomingRow[] = [];
   const notUnderstood = new Map<string, NotUnderstood>();
-  const addNotUnderstood = (field: NotUnderstood["field"], value: string, example?: string) => {
+  const addNotUnderstood = (
+    rowId: string,
+    field: NotUnderstood["field"],
+    value: string,
+    { example, takenAs }: Pick<NotUnderstood, "example" | "takenAs"> = {},
+  ) => {
     if (!value) return;
-    const key = `${field} ${value}`;
+    const key = `${field} ${value.toLowerCase()} ${takenAs ?? ""}`;
     const known = notUnderstood.get(key);
     if (known) {
       known.count++;
+      known.rowIds.push(rowId);
       known.example ??= example;
-    } else notUnderstood.set(key, { field, value, count: 1, ...(example ? { example } : {}) });
+    } else {
+      notUnderstood.set(key, {
+        field,
+        value,
+        count: 1,
+        rowIds: [rowId],
+        ...(example ? { example } : {}),
+        ...(takenAs ? { takenAs } : {}),
+      });
+    }
   };
   const identitiesByKey = new Map<string, Identity>();
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
+  const shown = (row: IncomingRow, column?: string) => (column ? showCell(row[column]) : "");
 
   for (const r of rows) {
     const raw = cell(r, map.title);
     // Only the app's own export has this column. Its titles are complete, "|" included.
     const title = map.title === "title" && r.identityId ? raw : extractTitle(raw);
     if (!title) {
-      untitled.push(Object.fromEntries(Object.keys(r).map((column) => [column, cell(r, column)]).filter(([, text]) => text)));
+      untitled.push(Object.fromEntries(Object.keys(r).map((column) => [column, shown(r, column)]).filter(([, text]) => text)));
       continue;
     }
 
+    const id = nanoid();
+
     // Platform
     const knownPlatform = normalizePlatform(cell(r, map.platform));
-    if (!knownPlatform) addNotUnderstood("platform", cell(r, map.platform));
+    if (!knownPlatform) addNotUnderstood(id, "platform", shown(r, map.platform));
     const platform = knownPlatform ?? "PC";
 
     // Rows of one title and platform are a game, but not if only one has a Steam number
@@ -142,7 +186,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
 
     // Status / member
     const knownStatus = normalizeStatus(cell(r, map.status));
-    if (!knownStatus) addNotUnderstood("status", cell(r, map.status));
+    if (!knownStatus) addNotUnderstood(id, "status", shown(r, map.status));
     const status: Status = knownStatus ?? "Backlog";
     const memberId = cell(r, map.memberId) || "everyone";
 
@@ -155,22 +199,26 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
 
     // Numbers & misc
     const price = parseAmount(cell(r, map.price));
-    if (price == null) addNotUnderstood("price", cell(r, map.price));
+    if (price == null) addNotUnderstood(id, "price", shown(r, map.price));
     const currencyCode = price != null ? readPriceCurrency(r, map) ?? undefined : undefined;
-    if (price != null && !currencyCode) {
-      const named = cell(r, map.currencyCode);
-      if (named) addNotUnderstood("currencyCode", named);
-      else addNotUnderstood("currencyCode", markInPrice(cell(r, map.price)), cell(r, map.price));
+    if (price != null) {
+      const example = cell(r, map.price);
+      const mark = markInPrice(example);
+      const named = shown(r, map.currencyCode);
+      if (!currencyCode) addNotUnderstood(id, "currencyCode", named || mark, named ? {} : { example });
+      // The currency column counts, but the price itself may say something else.
+      else if (!currencyInPrice(example) && mark && !agrees(mark, currencyCode)) {
+        addNotUnderstood(id, "currencyCode", mark, { example, takenAs: currencyCode });
+      }
     }
     const playedHours = parseHours(cell(r, map.playedHours));
-    if (playedHours == null) addNotUnderstood("playedHours", cell(r, map.playedHours));
+    if (playedHours == null) addNotUnderstood(id, "playedHours", shown(r, map.playedHours));
     const services = cell(r, map.services)
       .split(/[,;]/)
       .map((service) => service.trim())
       .filter(Boolean);
 
     // Library item
-    const id = nanoid();
     if (isList && !/https?:\/\//i.test(raw)) withoutLink.push(id);
     library.push({
       id,
