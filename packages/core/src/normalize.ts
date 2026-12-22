@@ -20,6 +20,17 @@ export function normalizeCurrencyCode(value: unknown): string | null {
   return CURRENCY_SIGNS.get(code) ?? (/^[A-Z]{3}$/.test(code) ? code : null);
 }
 
+const currencyNames = new Intl.DisplayNames("en", { type: "currency", fallback: "none" });
+
+/** The currency written next to an amount, as in "\u20ac12.50", "20 TL" or "USD 5". Null when there is none, or more than one. */
+export function currencyInPrice(value: unknown): string | null {
+  const marks = String(value ?? "").match(/[\u20ba\u20ac\u00a3]|\p{L}+/gu) ?? [];
+  const codes = marks
+    .map(normalizeCurrencyCode)
+    .filter((code): code is string => code != null && currencyNames.of(code) != null);
+  return new Set(codes).size === 1 ? codes[0] : null;
+}
+
 /**
  * Read a number as people write it: "19,99", "$1,299.90" or "1.299,90 TL".
  * A lone separator followed by exactly three digits marks thousands.
