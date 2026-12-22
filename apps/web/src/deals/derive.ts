@@ -1,6 +1,6 @@
 import { db, type DealView, type SteamPriceRow, type WishlistItem } from "@/db";
 import type { Identity, LibraryItem } from "@tracker/core";
-import { computeDealScore } from "@tracker/core";
+import { computeDealScore, typicalValuePerHour } from "@tracker/core";
 
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -53,29 +53,19 @@ export function toDealView(
   const criticScore = selectCriticScore(identity);
   const ttbMainH = identity?.ttbMedianMainH ?? library?.ttbMedianMainH ?? null;
 
-  const priceFinal = price?.final ?? wishlist?.final ?? null;
-  const priceInitial = price?.initial ?? wishlist?.initial ?? null;
-  const currency = price?.currency ?? wishlist?.currency ?? null;
+  // The amounts and their currency come from the same record, so a price never borrows another's currency.
+  const offer = price?.final != null ? price : wishlist;
+  const priceFinal = offer?.final ?? null;
+  const priceInitial = offer?.initial ?? null;
+  const currency = offer?.currency ?? null;
   const discountPercentRaw = price?.discountPercent ?? wishlist?.discountPercent ?? null;
   const discountPercent =
     discountPercentRaw != null ? Math.max(0, Math.min(100, discountPercentRaw)) : null;
 
   const saleEndISO = wishlist?.saleEndISO ?? null;
   const valuePerHour = computeValuePerHour(priceFinal, ttbMainH);
-  const saleEndsInDays = computeSaleEndsInDays(saleEndISO);
 
-  const dealScore = computeDealScore({
-    discountPercent,
-    priceFinal,
-    valuePerHour,
-    criticScore,
-    installed: Boolean(library?.installed),
-    inLibrary: Boolean(library),
-    wishlist: Boolean(wishlist),
-    saleEndsInDays,
-  });
-
-  return {
+  const view = {
     appid,
     title,
     inLibrary: Boolean(library),
@@ -89,9 +79,36 @@ export function toDealView(
     discountPercent,
     saleEndISO,
     valuePerHour,
-    dealScore,
     wishlist: Boolean(wishlist),
   };
+  return { ...view, dealScore: scoreDeal(view, null) };
+}
+
+function scoreDeal(view: Omit<DealView, "dealScore">, typicalPerHour: number | null): number {
+  return computeDealScore({
+    discountPercent: view.discountPercent,
+    priceFinal: view.priceFinal,
+    valuePerHour: view.valuePerHour,
+    typicalValuePerHour: typicalPerHour,
+    criticScore: view.criticScore,
+    installed: view.installed,
+    inLibrary: view.inLibrary,
+    wishlist: view.wishlist,
+    saleEndsInDays: computeSaleEndsInDays(view.saleEndISO),
+  });
+}
+
+/**
+ * Scores a list of deals together, so each price per hour is judged against the
+ * others in its own currency. One deal on its own has nothing to compare with,
+ * so `toDealView` leaves value out of its score.
+ */
+export function scoreDealsTogether(views: DealView[]): DealView[] {
+  const typical = typicalValuePerHour(views);
+  return views.map((view) => ({
+    ...view,
+    dealScore: scoreDeal(view, typical.get((view.currency ?? "").trim().toUpperCase()) ?? null),
+  }));
 }
 
 export async function getDealView(appid: number): Promise<DealView | null> {
@@ -157,7 +174,7 @@ export async function listDealViews(): Promise<DealView[]> {
     }
   }
 
-  const views = Array.from(viewsByAppId.values());
+  const views = scoreDealsTogether(Array.from(viewsByAppId.values()));
   views.sort((a, b) => b.dealScore - a.dealScore);
   return views;
 }
