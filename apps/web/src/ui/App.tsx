@@ -7,15 +7,16 @@ import ThemeToggle from "@/components/ThemeToggle";
 import { initSessionBridge } from "@/desktop/sessionBridge";
 import { isTauri } from "@/desktop/bridge";
 import { startAllyAutomationLoop } from "@/ally/automation";
-import { notifyLibraryChanged } from "@/ui/library/rows";
+import { openLinksInBrowser } from "@/desktop/externalLinks";
 
 export default function App() {
   useEffect(() => {
-    // On first launch the library page can read the database before the sample games are in it.
-    void ensureSeed().then(notifyLibraryChanged);
+    ensureSeed();
     void initSessionBridge();
     let stopAutomation: (() => void) | undefined;
+    let stopLinks: (() => void) | undefined;
     if (isTauri) {
+      stopLinks = openLinksInBrowser();
       const schedule = () => {
         if (typeof window === "undefined") return;
         const win = window as typeof window & {
@@ -37,6 +38,7 @@ export default function App() {
       schedule();
     }
     return () => {
+      stopLinks?.();
       if (stopAutomation) {
         stopAutomation();
       }

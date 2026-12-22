@@ -150,6 +150,7 @@ async function mockDesktop(page: Page, keys: DesktopKeys = {}, options: DesktopO
       },
       sessions_supported_cmd: () => tracking,
       sessions_enable_cmd: () => null,
+      open_link_cmd: () => null,
       ollama_status: () => ollama ?? { running: false, models: [], model: null },
       ally_write_export: ({ contents }) => contents.length,
       ally_chat_cmd: () => "Finish Hades.",
@@ -431,6 +432,21 @@ test("the look-up after an import keeps a play time from the spreadsheet", async
   await addImportedTime(page);
   await lookUpAll(page);
   expect(await playTimes(page)).toEqual(IMPORTED_TIMES);
+});
+
+test("on desktop, a link for a new tab opens in the browser", async ({ page, context }) => {
+  await mockDesktop(page);
+  await page.goto("/settings#keys");
+  for (const [name, url] of [
+    ["RAWG", "https://rawg.io/apidocs"],
+    ["Steam", "https://steamcommunity.com/dev/apikey"],
+  ]) {
+    const row = page.getByRole("listitem", { name: `${name} key` });
+    await row.getByRole("button", { name: "Add key" }).click();
+    await row.getByRole("link", { name: /Get a key/ }).click();
+    expect(await callsTo(page, "open_link_cmd")).toContainEqual({ url });
+  }
+  expect(context.pages()).toHaveLength(1);
 });
 
 test("deleting everything on desktop also clears the saved keys", async ({ page }) => {
