@@ -103,6 +103,17 @@ type PreviewBundle = {
   merge: MergeOptions;
 };
 
+/** What went wrong. The error of the Steam import has its own place, so that another one can stand next to it. */
+type Message = string | { steam?: string; other?: string } | null;
+const splitMessage = (message: Message): { steam?: string; other?: string } =>
+  typeof message === "string" ? { other: message } : (message ?? {});
+
+const NOT_LOADED =
+  'Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select source" to fetch them again.';
+/** Makes a box at least as high as the text in its `data-room`, so that this text moves nothing when it comes. */
+const ROOM = "grid before:invisible before:content-[attr(data-room)] before:[grid-area:1/1]";
+const RED_BOX = "rounded-md border border-red-300 bg-red-50 px-3 py-2";
+
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
   const [step, setStep] = useState<Step>("source");
   const [fileName, setFileName] = useState<string>("");
@@ -122,7 +133,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [ownGames, setOwnGames] = useState<Games | null>(null);
   const [useFileValues, setUseFileValues] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Message>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
   /** The last import: entries it added, and rows it left out. The other rows were there before. */
   const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
@@ -134,8 +145,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [steamImporting, setSteamImporting] = useState(false);
   /** Steam answered after a file was chosen, and the file was kept. */
   const [steamNotLoaded, setSteamNotLoaded] = useState(false);
-  /** Whether to keep room for that message while Steam is fetched, so that it moves nothing when it comes. */
-  const [roomForNotLoaded, setRoomForNotLoaded] = useState(false);
+  /** Whether a file was read and waits for Steam's answer. Only counts while Steam is fetched. */
+  const [fileWaits, setFileWaits] = useState(false);
   const [steamWishlistImporting, setSteamWishlistImporting] = useState(false);
   const [wishlistSummary, setWishlistSummary] = useState<{ count: number; titles: string[] } | null>(null);
 
@@ -250,7 +261,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     pendingRead.current = null;
     fileChosenLast.current = false;
     setSteamNotLoaded(false);
-    setRoomForNotLoaded(false);
+    setFileWaits(false);
     setFileName("");
     setRawRows([]);
     setCsvText(null);
@@ -313,7 +324,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
 
   const handleFile = async (file: File) => {
     const read: { steam?: Promise<string | null> } = (pendingRead.current = {});
-    if (steamImporting) setRoomForNotLoaded(true);
+    setFileWaits(false);
     try {
       const text = await file.text();
       const isJson = file.name.endsWith(".json");
@@ -337,6 +348,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         throw new Error("No rows detected in file.");
       }
       const currency = await getPriceCurrency();
+      if (read.steam && pendingRead.current === read) setFileWaits(true);
       const steamError = await read.steam;
       if (pendingRead.current !== read) return;
       pendingRead.current = null;
@@ -347,13 +359,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setCsvText(isJson ? null : text);
       setOtherFieldMap(null);
       showRows({ rows, isList: list });
-      setError(steamError ?? null);
+      setError(steamError ? { steam: steamError } : null);
     } catch (err: any) {
-      const steamError = await read.steam;
       if (pendingRead.current !== read) return;
       pendingRead.current = null;
-      const message = err?.message || "Failed to read file.";
-      setError(steamError ? `${steamError.replace(/[^.!?]$/, "$&.")} ${message}` : message);
+      setError((now) => ({ ...splitMessage(now), other: err?.message || "Failed to read file." }));
     }
   };
 
@@ -444,12 +454,16 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     // From here on Steam is what was chosen last. A file that is still being read waits for its answer.
     let steamError: string | null = null;
+    const showSteamError = (message: string) => {
+      steamError = message;
+      setError((now) => ({ ...splitMessage(now), steam: message }));
+    };
     let endWait = () => {};
     if (pendingRead.current) {
       pendingRead.current.steam = new Promise((resolve) => (endWait = () => resolve(steamError)));
     }
     fileChosenLast.current = false;
-    setRoomForNotLoaded(steamNotLoaded);
+    setFileWaits(false);
     setSteamNotLoaded(false);
     setSteamImporting(true);
     setError(null);
@@ -467,8 +481,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         getRecentlyPlayed(normalizedId).catch(() => [] as SteamRecentlyPlayed[]),
       ]);
       if (!owned.length) {
-        steamError = "Steam did not return any owned games (library may be private).";
-        setError(steamError);
+        showSteamError("Steam did not return any owned games (library may be private).");
         return;
       }
       const timestamp = new Date().toISOString();
@@ -512,8 +525,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       });
       const games = owned.filter((game) => game.appId > 0);
       if (!games.length) {
-        steamError = "Steam library import produced no entries.";
-        setError(steamError);
+        showSteamError("Steam library import produced no entries.");
         return;
       }
       const identities: Identity[] = games.map((game) => ({
@@ -562,8 +574,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setAutoStartEnrich(true);
       setStep("review");
     } catch (err: any) {
-      steamError = describeSteamError(err, "Steam import failed.");
-      setError(steamError);
+      showSteamError(describeSteamError(err, "Steam import failed."));
     } finally {
       endWait();
       setSteamImporting(false);
@@ -699,6 +710,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   };
 
   const stepIndex = STEPS.indexOf(step);
+  const { steam: steamError, other: otherError } = splitMessage(error);
 
   return (
     <Modal open={open} onClose={handleClose} title="Import Library">
@@ -714,17 +726,27 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         ))}
       </div>
 
-      {error && (
-        <div role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {error}
+      {(steamNotLoaded || steamImporting) && (
+        <div role="status" data-room={NOT_LOADED} className={`mt-3 text-sm text-zinc-700 ${ROOM}`}>
+          <p className="[grid-area:1/1]">
+            {steamNotLoaded
+              ? NOT_LOADED
+              : fileWaits
+                ? "Your file is read and waits for Steam's answer; it opens if Steam brings no games."
+                : otherError && "Your Steam library is still being fetched."}
+          </p>
         </div>
       )}
 
-      {(steamNotLoaded || (steamImporting && roomForNotLoaded)) && (
-        <p role="status" className={`mt-3 text-sm text-zinc-700 ${steamNotLoaded ? "" : "invisible"}`}>
-          Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select
-          source" to fetch them again.
-        </p>
+      {error && (
+        <div role="alert" className="mt-3 space-y-3 text-sm text-red-700">
+          {steamError && (
+            <div data-room={NOT_LOADED} className={ROOM}>
+              <div className={`flex items-center [grid-area:1/1] ${RED_BOX}`}>{steamError}</div>
+            </div>
+          )}{" "}
+          {otherError && <div className={RED_BOX}>{otherError}</div>}
+        </div>
       )}
 
       <div
