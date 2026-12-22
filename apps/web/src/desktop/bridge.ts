@@ -6,21 +6,19 @@ export const isTauri =
 
 export type HLTBResult = {
   mainMedianHours: number | null;
-  source: "hltb" | "hltb-cache" | "html";
+  source: "hltb" | "hltb-cache";
 };
 
 export type SteamPriceResult = { price: number; currency: string } | null;
 
+/** Throws a `DesktopError` with code "source_refused" once the site has said no; then it is not asked again in this run. */
 export async function fetchHLTB(title: string): Promise<HLTBResult> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to use HLTB.");
-  const res = await invoke<{ main_median_hours?: number | null; source?: string }>("hltb_search", { title });
-  const hours = res?.main_median_hours ?? null;
-  const source = (() => {
-    if (res?.source === "hltb-cache") return "hltb-cache" as const;
-    if (res?.source === "html") return "html" as const;
-    return "hltb" as const;
-  })();
-  return { mainMedianHours: hours, source };
+  const res = await call<{ main_median_hours?: number | null; source?: string }>("hltb_search", { title });
+  return {
+    mainMedianHours: res?.main_median_hours ?? null,
+    source: res?.source === "hltb-cache" ? "hltb-cache" : "hltb",
+  };
 }
 
 export async function fetchSteamPrice(appid: number, region?: string): Promise<SteamPriceResult> {
