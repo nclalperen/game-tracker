@@ -18,11 +18,11 @@ export type CsvTable = {
 
 /**
  * Read a plain list, or a file separated by commas or semicolons. Cells are trimmed
- * and empty rows left out.
+ * and empty rows left out. `as` settles which of the two it is; without it the text does.
  */
-export function parseCSVTable(text: string): CsvTable {
+export function parseCSVTable(text: string, as?: "list" | "table"): CsvTable {
   const source = text.replace(/^\uFEFF/, "");
-  const list = readList(source);
+  const list = as === "table" ? null : readList(source, as === "list");
   if (list) return { headers: [LIST_COLUMN], rows: list.map((line) => ({ [LIST_COLUMN]: line })), isList: true };
   const quote = usesSingleQuotes(source) ? "'" : '"';
   const semicolons = splitCells(source, ";", quote);
@@ -47,14 +47,15 @@ const LINK = /https?:\/\//i;
  * The lines of a plain list, or null for a table. A link in the first line shows that
  * the file has no headings. A list may also open with lines of its own, such as "My games",
  * so otherwise it counts whether at least half of the lines are a title and its link.
+ * If `isList` is true, that is known already.
  */
-function readList(source: string): string[] | null {
+function readList(source: string, isList: boolean): string[] | null {
   const lines = source.split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
   const [first = "", second = ""] = lines;
   if (!LINK.test(first)) {
     const isSingleCell = !/[,;\t"]/.test(first);
     const startsTheList = isSingleCell && /^"?[^\s"].*[^\s,;"]\s*https?:\/\//i.test(second);
-    if (!startsTheList && lines.filter(isTitleWithLink).length * 2 < lines.length) return null;
+    if (!isList && !startsTheList && lines.filter(isTitleWithLink).length * 2 < lines.length) return null;
     if (/^(games?|(game )?(titles?|names?))$/i.test(first)) lines.shift();
   }
   return lines.map(readListLine);
