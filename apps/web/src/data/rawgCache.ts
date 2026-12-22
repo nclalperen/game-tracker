@@ -1,4 +1,4 @@
-import { normalizeTitle } from "@tracker/core";
+import { criticScoreOf, normalizeTitle } from "@tracker/core";
 import {
   getRawgGameByTitleKey,
   isRawgGameStale,
@@ -25,8 +25,7 @@ async function awaitBudget() {
  * version hold a wrong `aggregatedScore`, so work the score out with this instead of reading that.
  */
 export function rawgScoreOf({ metacriticScore, rating }: Pick<RawgGameCache, "metacriticScore" | "rating">): number | null {
-  const score = Math.round(metacriticScore || (rating ?? 0) * 20);
-  return score >= 1 && score <= 100 ? score : null;
+  return criticScoreOf(metacriticScore) ?? criticScoreOf((rating ?? 0) * 20);
 }
 
 let warnedMissingKey = false;

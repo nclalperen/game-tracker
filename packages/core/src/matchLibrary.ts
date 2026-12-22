@@ -1,5 +1,5 @@
 import type { Identity, LibraryItem } from "./types";
-import { cleanSearchTitle, normalizePlatform } from "./normalize";
+import { cleanSearchTitle, MAX_CRITIC_SCORE, normalizePlatform } from "./normalize";
 import { nanoid } from "./uid";
 
 export type Games = { identities: Identity[]; library: LibraryItem[] };
@@ -281,7 +281,8 @@ export function mergeGames(existing: Games, incoming: Games, options: MergeOptio
   // Rows that name a store go first, then those with a Steam number. The others then join them, in whatever order they come.
   const order = incoming.library
     .map((row, index) => ({
-      row,
+      // A score that can't be true is no score, for a new game as well as for a known one.
+      row: (row.ocScore ?? 0) > MAX_CRITIC_SCORE ? { ...row, ocScore: undefined } : row,
       index,
       last: (storeKey(row.accountId) ? 0 : 2) + (incomingIdentities.get(row.identityId)?.appid ? 0 : 1),
     }))

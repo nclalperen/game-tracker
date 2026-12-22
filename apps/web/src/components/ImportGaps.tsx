@@ -5,6 +5,7 @@ const FIELDS: { [field in NotUnderstood["field"]]?: { label: string; instead: st
   platform: { label: "Platform", instead: "taken as PC" },
   price: { label: "Price", instead: "new games get no price" },
   playedHours: { label: "Hours played", instead: "new games get no hours" },
+  ocScore: { label: "OpenCritic score", instead: "above 100, so new games get no score" },
 };
 
 /** The rows of the file that have no title, by what they do hold. */
@@ -23,7 +24,7 @@ export function UntitledRows({ rows, isList }: { rows: IncomingRow[]; isList: bo
   );
 }
 
-/** The platforms, prices and hours the app did not understand, and what it takes instead. */
+/** The platforms, prices, hours and scores the app did not understand, and what it takes instead. */
 export function NotUnderstoodValues({ values: all }: { values: NotUnderstood[] }) {
   const values = all.filter(({ field }) => FIELDS[field]);
   if (!values.length) return null;
