@@ -62,7 +62,7 @@ const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
 test("every page opens from the navigation", async ({ page }) => {
-  await page.goto("/");
+  await openSamples(page);
   const nav = page.getByRole("navigation", { name: "Main" });
   await expect(page.getByRole("heading", { level: 1, name: "Library" })).toBeVisible();
 
@@ -73,7 +73,8 @@ test("every page opens from the navigation", async ({ page }) => {
   await nav.getByRole("link", { name: "Deals" }).click();
   await expect(page.getByRole("heading", { level: 1, name: /deals/i })).toBeVisible();
   await nav.getByRole("link", { name: "Suggestions" }).click();
-  await expect(page.getByRole("button", { name: /ask ai/i })).toBeEnabled();
+  await expect(page.getByRole("heading", { level: 1, name: "What should I play next?" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Top pick" })).toBeVisible();
   await nav.getByRole("link", { name: "Settings" }).click();
   await expect(page.getByRole("heading", { name: /settings/i }).first()).toBeVisible();
 });

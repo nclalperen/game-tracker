@@ -1,30 +1,34 @@
 import { computeFeatures } from "@tracker/core";
-import type { CoachMode } from "@tracker/core";
+import type { CoachMode, PlayCandidate } from "@tracker/core";
 import { type DealView } from "@/db";
 import { listDealViews } from "@/deals/derive";
 import type { AICandidate } from "./aiClient";
+import type { LibraryGame, PlayLibrary } from "./playNext";
 
-function mapLibraryRow(r: any): AICandidate {
+function mapLibraryGame(candidate: PlayCandidate, game: LibraryGame): AICandidate {
+  const { identity, item } = game;
   const base = {
-    id: r.id ?? r.identityId,
-    title: r.title,
-    appid: r.appid,
-    installed: !!r.installed,
-    platform: r.platform,
-    ttbMainH: r.ttb?.main ?? r.ttbMainH ?? null,
-    criticScore: r.criticScore ?? null,
-    price: r.price ?? null,
-    currencyCode: r.currencyCode ?? null,
-    tags: r.tags ?? r.genres ?? [],
-    services: r.services ?? [],
-    status: r.status,
-    playtimeForeverMin: r.playtimeForeverMin ?? r.playtime ?? null,
-    lastPlayedAtISO: r.lastPlayedAtISO ?? null,
+    id: candidate.id,
+    title: game.title,
+    appid: identity?.appid,
+    installed: candidate.installed === true,
+    platform: identity?.platform,
+    ttbMainH: candidate.hoursToBeat ?? null,
+    criticScore: candidate.criticScore ?? null,
+    price: item.price ?? null,
+    currencyCode: item.currencyCode ?? null,
+    tags: candidate.tags ?? [],
+    services: item.services ?? [],
+    status: item.status,
+    playtimeForeverMin: candidate.playedMinutes ?? null,
+    lastPlayedAtISO: candidate.lastPlayedISO ?? null,
   };
-  return {
-    ...base,
-    features: computeFeatures(base),
-  };
+  return { ...base, gameId: candidate.gameId, plan: candidate.plan, features: computeFeatures(base) };
+}
+
+/** Deals store prices in minor units (cents, kuruş); everything here uses whole units. */
+function toMajor(minor: number | null | undefined): number | null {
+  return minor == null ? null : minor / 100;
 }
 
 function mapDealView(view: DealView): AICandidate {
@@ -36,7 +40,7 @@ function mapDealView(view: DealView): AICandidate {
     platform: "PC",
     ttbMainH: view.ttbMainH ?? null,
     criticScore: view.criticScore ?? null,
-    price: view.priceFinal ?? null,
+    price: toMajor(view.priceFinal),
     currencyCode: view.currency ?? null,
     tags: [],
     services: [],
@@ -47,19 +51,23 @@ function mapDealView(view: DealView): AICandidate {
   return {
     ...base,
     discountPercent: view.discountPercent ?? null,
-    final: view.priceFinal ?? null,
-    initial: view.priceInitial ?? null,
+    final: toMajor(view.priceFinal),
+    initial: toMajor(view.priceInitial),
     saleEndISO: view.saleEndISO ?? null,
     valuePerHour: view.valuePerHour ?? null,
-    wishlist: true,
+    wishlist: view.wishlist,
     features: computeFeatures(base),
   };
 }
 
-export async function buildCandidates(mode: CoachMode, rows: any[]): Promise<AICandidate[]> {
+/** What the assistant is told about: wishlist deals, or the whole library. */
+export async function buildCandidates(mode: CoachMode, library: PlayLibrary): Promise<AICandidate[]> {
   if (mode === "deals") {
     const views = await listDealViews();
     return views.map(mapDealView);
   }
-  return rows.map(mapLibraryRow);
+  return library.candidates.flatMap((candidate) => {
+    const game = library.gameById.get(candidate.id);
+    return game ? [mapLibraryGame(candidate, game)] : [];
+  });
 }

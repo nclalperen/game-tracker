@@ -9,7 +9,7 @@ import {
   type SteamPriceRow,
   type WishlistItem,
 } from "@/db";
-import { toDealView } from "@/deals/derive";
+import { scoreDealsTogether, toDealView } from "@/deals/derive";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
 import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
 import type { Identity, LibraryItem } from "@tracker/core";
@@ -98,8 +98,7 @@ export default function DealsPage(): JSX.Element {
             viewMap.set(appid, view);
           }
         });
-        const sorted = Array.from(viewMap.values())
-          .filter((view) => !view.inLibrary)
+        const sorted = scoreDealsTogether(Array.from(viewMap.values()).filter((view) => !view.inLibrary))
           .sort((a, b) => b.dealScore - a.dealScore)
           .slice(0, 50);
         setDeals(sorted);
