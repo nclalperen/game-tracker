@@ -4,6 +4,7 @@ mod commands;
 mod ally;
 mod steam;
 mod error;
+mod links;
 mod ollama;
 mod secrets;
 mod sessions;
@@ -48,6 +49,7 @@ fn main() {
       commands::ally_chat_cmd,
       commands::ollama_status,
       commands::pack_diagnostics_cmd,
+      links::open_link_cmd,
       secrets::secrets_status,
       secrets::secrets_set,
       secrets::secrets_clear,

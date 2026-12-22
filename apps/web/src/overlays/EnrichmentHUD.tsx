@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useEnrichmentRunner } from "@/state/enrichmentRunner";
+import { formatMoney } from "@/utils/currency";
 
 function InitLine() {
   return <div className="gt-hud__init" />;
@@ -171,7 +172,7 @@ export default function EnrichmentHUD() {
           <div className="gt-hud-card__latest">
             Latest: <strong>{latest.title}</strong>
             {latest.price != null && latest.currencyCode
-              ? ` - ${latest.currencyCode} ${latest.price}`
+              ? ` - ${formatMoney(latest.price, latest.currencyCode)}`
               : null}
             {latest.ttb != null ? ` - TTB ${latest.ttb}h` : null}
             {latest.ocScore != null ? ` - OC ${latest.ocScore}` : null}

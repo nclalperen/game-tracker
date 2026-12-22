@@ -13,6 +13,9 @@ import {
 } from "@/db";
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
+import { isVendorEnabled } from "@/state/vendorFlags";
+import { getOwnPlayTime } from "@/utils/playTime";
+import { isSourceRefused } from "@/utils/sourceErrors";
 import { ensureRawgDetail } from "@/data/rawgCache";
 import { getMCEntry, loadMCIndex, type MCEntry } from "@/data/metacriticIndex";
 import { computeMcKeyAsync, normalizeTitleKeyAsync } from "@/workers/normalizeClient";
@@ -98,6 +101,8 @@ class EnrichmentRunner {
   private touchedIdentityIds = new Set<string>();
   private halted = false;
   // Simple client-side rate budgets and in-memory OC LRU
+  /** Set once HowLongToBeat turns the app away, so the remaining games don't wait for it. */
+  private hltbRefused = false;
   private rateMs = { steam: 600, hltb: 900, oc: 900 } as const;
   private nextAllowedAt: Record<"steam" | "hltb" | "oc", number> = {
     steam: 0,
@@ -164,7 +169,7 @@ class EnrichmentRunner {
     row.currencyCode = normalizedCurrency;
     try {
       await db.library.update(row.id, {
-        priceTRY: normalizedPrice,
+        price: normalizedPrice,
         currencyCode: normalizedCurrency,
       } as any);
     } catch (_err) {
@@ -487,6 +492,7 @@ class EnrichmentRunner {
           row.ttb = identity.ttbMedianMainH;
           row.ttbSource = identity.ttbSource;
         }
+        row.ttb ??= await getOwnPlayTime(identity);
         if (identity.mcScore != null && row.mcScore == null) {
           row.mcScore = identity.mcScore;
         }
@@ -678,10 +684,14 @@ class EnrichmentRunner {
   ): Promise<"done" | "paused"> {
     let ttbResolved = row.ttb != null && !Number.isNaN(row.ttb);
 
-    if (!ttbResolved && isTauri) {
+    if (!ttbResolved && isTauri && isVendorEnabled("hltb") && !this.hltbRefused) {
       const hltb = await this.tryWithRetries("hltb", row, async () => {
         await this.awaitBudget("hltb");
-        return fetchHLTB(row.title);
+        return fetchHLTB(row.title).catch((error) => {
+          if (!isSourceRefused(error)) throw error;
+          this.hltbRefused = true;
+          return null;
+        });
       });
       if (hltb.kind === "paused") {
         row.status = "paused";
@@ -704,7 +714,7 @@ class EnrichmentRunner {
             // Ignore Dexie write errors.
           }
         } else {
-          appendMessage(row, "HowLongToBeat: not found after retries.");
+          appendMessage(row, "HowLongToBeat: no play time online.");
         }
       } else if (hltb.kind === "error") {
         appendMessage(row, hltb.message);

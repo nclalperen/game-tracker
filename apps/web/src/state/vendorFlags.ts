@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getSetting, setSetting } from "@/db";
+import { isTauri } from "@/desktop/bridge";
 
 export type VendorKey = "rawg" | "hltb" | "metacritic";
 
@@ -21,11 +22,7 @@ function legacyKey(key: VendorKey): string | null {
 
 function defaultValue(key: VendorKey): boolean {
   if (key === "hltb") {
-    try {
-      return typeof window !== "undefined" && Boolean((window as any).__TAURI__);
-    } catch {
-      return false;
-    }
+    return isTauri;
   }
   return true;
 }

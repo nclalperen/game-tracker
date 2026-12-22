@@ -11,7 +11,7 @@ import {
 } from "@/db";
 import { toDealView } from "@/deals/derive";
 import { useWishlistSnapshot } from "@/hooks/useWishlistSnapshot";
-import { formatCurrencySymbol, formatPriceFromMinor } from "@/utils/currency";
+import { formatMoney, formatPriceFromMinor } from "@/utils/currency";
 import type { Identity, LibraryItem } from "@tracker/core";
 
 function formatSaleEnds(iso?: string | null): string {
@@ -224,7 +224,7 @@ export default function DealsPage(): JSX.Element {
             const priceLabel = formatPriceFromMinor(deal.currency ?? null, deal.priceFinal ?? null) ?? "—";
             const valueLabel =
               deal.valuePerHour != null && deal.currency
-                ? `${formatCurrencySymbol(deal.currency) ?? deal.currency} ${deal.valuePerHour}`
+                ? formatMoney(deal.valuePerHour, deal.currency)
                 : "—";
             const discountLabel = deal.discountPercent != null ? `-${deal.discountPercent}%` : null;
             const storeUrl = deal.appid ? `https://store.steampowered.com/app/${deal.appid}/` : null;

@@ -1,5 +1,7 @@
 import Dexie, { Table } from "dexie";
 import type { Account, Identity, LibraryItem, Member } from "@tracker/core";
+import { clearPreferences } from "@/utils/preferences";
+import { mirroredPriceChanges, withBothPriceNames } from "@/utils/price";
 
 /**
  * Dexie database for the game tracker.
@@ -10,6 +12,8 @@ import type { Account, Identity, LibraryItem, Member } from "@tracker/core";
  *  - v3: temporary `ttbSource` column on library rows
  *  - v4: move `ttbSource` onto identities
  *  - v5: add `currencyCode` to library rows
+ *  - v15: move RAWG explore pages to `rawgLists`; add wishlists, plans and AI history
+ *  - v16: add `price` to library rows, copied from `priceTRY`; add `apiKeys`
  */
 export type RawgStoreInfo = {
   id: number;
@@ -338,6 +342,23 @@ function isIsoStale(iso: string | null | undefined, ttlMs: number): boolean {
   return age == null || age > ttlMs;
 }
 
+/** Keys a browser user typed in. The desktop app uses the system's own store. */
+export type ApiKeyRow = { name: string; value: string };
+
+/** Tables that belong to this device: never exported, and left alone by a restore. */
+export const DEVICE_ONLY_TABLES: readonly string[] = ["apiKeys"];
+
+/** Downloaded information that the app can fetch again. */
+const DOWNLOAD_TABLES = [
+  "rawgGames",
+  "rawgLists",
+  "steamApps",
+  "steamNews",
+  "steamPlayerCounts",
+  "steamPrices",
+  "steamSchemas",
+] as const;
+
 class GTDb extends Dexie {
   identities!: Table<Identity, string>;
   accounts!: Table<Account, string>;
@@ -361,6 +382,7 @@ class GTDb extends Dexie {
   allyLogs!: Table<AllyLogRow, number>;
   allyTranscripts!: Table<AllyTranscript, number>;
   plans!: Table<PlanRow, number>;
+  apiKeys!: Table<ApiKeyRow, string>;
 
   constructor() {
     super("game-tracker");
@@ -694,6 +716,20 @@ class GTDb extends Dexie {
         }
       });
 
+    // ---------- v16: currency-neutral prices, and a table for API keys ----------
+    this.version(16)
+      .stores({ apiKeys: "name" })
+      .upgrade(async (tx) => {
+        // Amounts and currencies stay as they are. A row that never recorded a
+        // currency still has none afterwards, because it can't be worked out.
+        await tx
+          .table("library")
+          .toCollection()
+          .modify((row: LibraryItem) => {
+            Object.assign(row, withBothPriceNames(row));
+          });
+      });
+
     this.identities = this.table("identities");
     this.accounts = this.table("accounts");
     this.members = this.table("members");
@@ -716,6 +752,12 @@ class GTDb extends Dexie {
     this.allyLogs = this.table("allyLogs");
     this.allyTranscripts = this.table("allyTranscripts");
     this.plans = this.table("plans");
+    this.apiKeys = this.table("apiKeys");
+
+    this.library.hook("creating", (_id, row) => {
+      Object.assign(row, withBothPriceNames(row));
+    });
+    this.library.hook("updating", (changes) => mirroredPriceChanges(changes));
   }
 }
 
@@ -923,73 +965,32 @@ export async function upsertRawgGame(game: RawgGameCache): Promise<void> {
   }
   await db.rawgGames.put(merged);
 }
-/** Clear all app data (used by the "Clear Profile" button). */
+/**
+ * Delete everything the user has stored: every table, plus the preferences kept
+ * in localStorage. It works from `db.tables`, so new tables are always included.
+ */
 export async function clearAllData() {
-  await db.transaction(
-    "rw",
-    [
-      db.members,
-      db.accounts,
-      db.identities,
-      db.library,
-      db.settings,
-      db.rawgGames,
-      db.steamProfiles,
-      db.steamOwned,
-      db.steamApps,
-      db.steamPrices,
-      db.steamNews,
-      db.steamAchievements,
-      db.steamRecent,
-      db.steamSchemas,
-      db.steamPlayerCounts,
-      db.sessions,
-    ],
-    async () => {
-      await db.members.clear();
-      await db.accounts.clear();
-      await db.identities.clear();
-      await db.library.clear();
-      await db.settings.clear();
-      await db.rawgGames.clear();
-      await db.steamProfiles.clear();
-      await db.steamOwned.clear();
-      await db.steamApps.clear();
-      await db.steamPrices.clear();
-      await db.steamNews.clear();
-      await db.steamAchievements.clear();
-      await db.steamRecent.clear();
-      await db.steamSchemas.clear();
-      await db.steamPlayerCounts.clear();
-      await db.sessions.clear();
-    },
-  );
+  await db.transaction("rw", db.tables, async () => {
+    for (const table of db.tables) {
+      await table.clear();
+    }
+  });
+  clearPreferences();
+}
+
+/** Remove downloaded game information. Nothing the user entered is touched. */
+export async function clearDownloads(): Promise<void> {
+  const tables = DOWNLOAD_TABLES.map((name) => db.table(name));
+  await db.transaction("rw", tables, async () => {
+    for (const table of tables) {
+      await table.clear();
+    }
+  });
 }
 
 /** Run a safe RW transaction across all tables. */
 export async function withRW<T>(fn: () => Promise<T>) {
-  return db.transaction(
-    "rw",
-    [
-      db.members,
-      db.accounts,
-      db.identities,
-      db.library,
-      db.settings,
-      db.rawgGames,
-      db.steamProfiles,
-      db.steamOwned,
-      db.steamApps,
-      db.steamPrices,
-      db.steamNews,
-      db.steamAchievements,
-      db.steamRecent,
-      db.steamSchemas,
-      db.steamPlayerCounts,
-      db.sessions,
-    ],
-    fn,
-  );
+  return db.transaction("rw", db.tables, fn);
 }
 
 const ENRICH_SESSION_KEY = "import_enrich_session";
@@ -1521,18 +1522,7 @@ export async function clearTranscripts(): Promise<void> {
   await db.allyTranscripts.clear();
 }
 
-const SESSIONS_EXE_MAP_KEY = "sessions.exeMap";
 const SESSIONS_ENABLED_KEY = "sessions.enabled";
-
-export async function getSessionsExeMap(): Promise<Record<string, string | null> | null> {
-  const value = await getSetting<Record<string, string | null> | null>(SESSIONS_EXE_MAP_KEY);
-  if (!value || typeof value !== "object") return null;
-  return value;
-}
-
-export async function setSessionsExeMap(map: Record<string, string | null>): Promise<void> {
-  await setSetting(SESSIONS_EXE_MAP_KEY, map);
-}
 
 export async function getSessionsEnabledSetting(): Promise<boolean | null> {
   const value = await getSetting<boolean | null>(SESSIONS_ENABLED_KEY);
@@ -1591,6 +1581,31 @@ export async function updatePlan(id: number, steps: PlanStep[]): Promise<void> {
     updatedAtISO,
     doneCount: computeDoneCount(normalizedSteps),
   });
+}
+
+const PRICE_CURRENCY_KEY = "prices.currency";
+
+/** The currency the user chose for new prices, or null if they haven't chosen. */
+export async function getPriceCurrency(): Promise<string | null> {
+  return (await getSetting<string>(PRICE_CURRENCY_KEY)) || null;
+}
+
+export async function setPriceCurrency(code: string | null): Promise<void> {
+  if (code) await setSetting(PRICE_CURRENCY_KEY, code);
+  else await deleteSetting(PRICE_CURRENCY_KEY);
+}
+
+function hasPriceWithoutCurrency(row: LibraryItem): boolean {
+  return row.price != null && !row.currencyCode;
+}
+
+export async function countPricesWithoutCurrency(): Promise<number> {
+  return db.library.filter(hasPriceWithoutCurrency).count();
+}
+
+/** Label prices that have no currency. Amounts and existing currencies stay as they are. */
+export async function setMissingCurrencies(code: string): Promise<number> {
+  return db.library.filter(hasPriceWithoutCurrency).modify({ currencyCode: code });
 }
 
 const REONBOARDING_SNOOZE_KEY = "ui.reonboardingSnooze";

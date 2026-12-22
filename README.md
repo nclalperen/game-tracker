@@ -53,13 +53,11 @@ pnpm desktop:bundle   # Windows installer (run on Windows)
 
 ### Environment & settings
 
-- RAWG media requires a key: copy `.env.example` to `.env.local` in the
-  repository root and set `VITE_RAWG_KEY`. An `.env.local` inside `apps/web` is
-  not read. Never commit API keys. Vite embeds the key in the build, so
-  installer builds stop if one is set.
+- Explore, screenshots and descriptions come from RAWG and need a free key. Add
+  it in the app: Settings, Keys and data. Pages that need it ask for it too.
 - Steam region/language and per-vendor toggles are configurable in Settings.
-- Steam and OpenCritic lookups in the desktop app need your own keys too. See
-  `.env.example` for the names.
+- Steam and OpenCritic lookups work in the desktop app only and need your own
+  keys, added in the same place.
 - The repository still holds two model files that nothing uses, about 950 MB in
   Git LFS. Set `GIT_LFS_SKIP_SMUDGE=1` when cloning to skip them.
 

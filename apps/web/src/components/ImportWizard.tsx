@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Modal from "./Modal";
 import {
   db,
+  getPriceCurrency,
   getSetting,
   replaceSteamOwnedRows,
   replaceSteamRecentRows,
@@ -28,6 +29,8 @@ import {
   type SteamRecentlyPlayed,
 } from "@/desktop/steamBridge";
 import {
+  normalizeCurrencyCode,
+  parseAmount,
   rowsToEntities,
   type FieldMap,
   type IncomingRow,
@@ -36,6 +39,10 @@ import {
   type Account,
   nanoid,
 } from "@tracker/core";
+import { CurrencySelect } from "@/components/settings/ui";
+import { isBackupContent } from "@/utils/backup";
+import { formatMoney } from "@/utils/currency";
+import { describeSteamError } from "@/utils/steamErrors";
 import { parseCsvWithWorker } from "@/workers/normalizeClient";
 import {
   startWishlistSync,
@@ -69,6 +76,8 @@ type ImportWizardProps = {
 type PreviewBundle = {
   identities: Identity[];
   library: LibraryItem[];
+  /** Rows of the file that held no game. */
+  skipped?: number;
 };
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -76,6 +85,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [fileName, setFileName] = useState<string>("");
   const [rawRows, setRawRows] = useState<IncomingRow[]>([]);
   const [fieldMap, setFieldMap] = useState<FieldMap>({});
+  const [priceCurrency, setPriceCurrency] = useState<string | null>(null);
   const [preview, setPreview] = useState<PreviewBundle | null>(null);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +173,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       let rows: IncomingRow[];
       if (file.name.endsWith(".json")) {
         const parsed = JSON.parse(text);
+        if (isBackupContent(parsed)) {
+          throw new Error("This is a Game Tracker backup. Restore it in Settings, under Keys and data.");
+        }
         if (!Array.isArray(parsed)) {
           throw new Error("JSON import expects an array of rows.");
         }
@@ -178,24 +191,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setRawRows(rows);
       const guessed = guessFieldMap(rows);
       setFieldMap(guessed);
+      // With a currency column, a price that lacks one is an exception: ask, don't assume.
+      setPriceCurrency(guessed.currencyCode ? null : await getPriceCurrency());
       setStep("map");
       setError(null);
     } catch (err: any) {
       setError(err?.message || "Failed to read file.");
     }
-  };
-
-  const formatSteamError = (err: unknown, fallback: string) => {
-    const raw =
-      typeof err === "string" ? err : (err as { message?: string })?.message ?? fallback;
-    if (typeof raw !== "string") return fallback;
-    if (raw.toLowerCase().includes("player not found")) {
-      return "Steam could not find that profile. Update the saved Steam ID in Settings and ensure the profile is public.";
-    }
-    if (raw.toLowerCase().includes("missing") && raw.toLowerCase().includes("api key")) {
-      return "Steam API key is not configured. Add STEAM_WEB_API_KEY in your desktop environment.";
-    }
-    return raw;
   };
 
   const handleSteamWishlistImport = useCallback(async () => {
@@ -238,7 +240,6 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       updateWishlistSync("Saving items…", { current: 0, total: wishlistRows.length });
       const timestamp = new Date().toISOString();
       const items: WishlistItem[] = wishlistRows.map((row) => {
-        const currency = (row.currency ?? region).toUpperCase();
         return {
           appid: row.appId,
           title: row.title,
@@ -247,7 +248,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           notes: null,
           source: "steam",
           platform: null,
-          currency,
+          currency: normalizeCurrencyCode(row.currency),
           initial: row.initial ?? null,
           final: row.final ?? null,
           discountPercent: row.discountPercent ?? null,
@@ -266,13 +267,13 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         message: `Synced ${items.length} item${items.length === 1 ? "" : "s"}.`,
       });
     } catch (err) {
-      const message = formatSteamError(err, "Steam wishlist import failed.");
+      const message = describeSteamError(err, "Steam wishlist import failed.");
       setError(message);
       finishWishlistSync({ success: false, message });
     } finally {
       setSteamWishlistImporting(false);
     }
-  }, [steamId, steamRegion, steamLanguage, formatSteamError, ensureSteamId, getSteamWishlist, setSetting, upsertWishlist]);
+  }, [steamId, steamRegion, steamLanguage]);
 
   const handleSteamImport = async () => {
     if (!isTauri) {
@@ -442,7 +443,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setAutoStartEnrich(true);
       setStep("review");
     } catch (err: any) {
-      setError(formatSteamError(err, "Steam import failed."));
+      setError(describeSteamError(err, "Steam import failed."));
     } finally {
       setSteamImporting(false);
     }
@@ -459,6 +460,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     }
     try {
       const bundle = rowsToEntities(rawRows, fieldMap);
+      if (priceCurrency) {
+        for (const item of bundle.library) {
+          if (item.price != null) item.currencyCode ??= priceCurrency;
+        }
+      }
       if (!bundle.library.length) {
         setError("Import produced no library rows.");
         return;
@@ -540,7 +546,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         </div>
       )}
 
-      <div className="mt-4">
+      <div className="-mx-2 mt-4 max-h-[calc(100vh-11rem)] overflow-y-auto px-2">
         {step === "source" && (
           <SourceStep
             fileName={fileName}
@@ -561,6 +567,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
             columns={columns}
             fieldMap={fieldMap}
             onChange={setFieldMap}
+            hasPricesWithoutCurrency={rawRows.some((row) => isPriceWithoutCurrency(row, fieldMap))}
+            priceCurrency={priceCurrency}
+            onPriceCurrencyChange={setPriceCurrency}
             onBack={() => setStep("source")}
             onNext={buildPreview}
           />
@@ -722,12 +731,18 @@ function MapStep({
   columns,
   fieldMap,
   onChange,
+  hasPricesWithoutCurrency,
+  priceCurrency,
+  onPriceCurrencyChange,
   onBack,
   onNext,
 }: {
   columns: string[];
   fieldMap: FieldMap;
   onChange: (map: FieldMap) => void;
+  hasPricesWithoutCurrency: boolean;
+  priceCurrency: string | null;
+  onPriceCurrencyChange: (code: string | null) => void;
   onBack: () => void;
   onNext: () => void;
 }) {
@@ -737,12 +752,17 @@ function MapStep({
     { key: "status", label: "Status" },
     { key: "memberId", label: "Member" },
     { key: "accountId", label: "Account / Store" },
-    { key: "priceTRY", label: "Price" },
+    { key: "price", label: "Price" },
+    { key: "currencyCode", label: "Currency" },
     { key: "acquiredAt", label: "Acquired at" },
+    { key: "playedHours", label: "Hours played" },
     { key: "ocScore", label: "OpenCritic score" },
     { key: "ttbMedianMainH", label: "HowLongToBeat main (hrs)" },
     { key: "services", label: "Tags / Services" },
   ];
+
+  const used = new Set(Object.values(fieldMap));
+  const ignored = columns.filter((column) => !used.has(column));
 
   const handleSelect = (key: keyof FieldMap, value: string) => {
     onChange({
@@ -779,6 +799,26 @@ function MapStep({
         ))}
       </div>
 
+      {ignored.length ? (
+        <p className="text-sm text-zinc-600">
+          <strong>Not imported:</strong> {ignored.join(", ")}
+        </p>
+      ) : null}
+
+      {hasPricesWithoutCurrency ? (
+        <div className="space-y-1 border-t border-zinc-200 pt-4">
+          <CurrencySelect
+            label={fieldMap.currencyCode ? "Prices with no currency of their own are in" : "Prices in this file are in"}
+            value={priceCurrency}
+            placeholder="Not sure"
+            onChange={onPriceCurrencyChange}
+          />
+          <p className="text-sm text-zinc-600">
+            Amounts are kept as they are. If you are not sure, you can set the currency later in Settings.
+          </p>
+        </div>
+      ) : null}
+
       <div className="flex justify-between pt-2">
         <button type="button" className="btn-ghost" onClick={onBack}>
           Back
@@ -813,6 +853,9 @@ function ReviewStep({
     <div className="space-y-4">
       <p className="text-sm text-zinc-600">
         {preview.identities.length} identities and {preview.library.length} library rows detected.
+        {preview.skipped
+          ? ` ${preview.skipped} ${preview.skipped === 1 ? "row has" : "rows have"} no game title and will be left out.`
+          : ""}
       </p>
 
       <div className="max-h-64 overflow-auto rounded-md border border-zinc-200">
@@ -1035,7 +1078,7 @@ function EnrichStep({
                   {(() => {
                     const parts: string[] = [];
                     if (item.currencyCode && item.price != null) {
-                      parts.push(`${item.currencyCode} ${item.price}`);
+                      parts.push(formatMoney(item.price, item.currencyCode));
                     }
                     if (item.ttb != null) {
                       const ttbSourceLabel = (() => {
@@ -1137,6 +1180,11 @@ function statusLabel(status: EnrichStatus) {
   }
 }
 
+function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
+  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  return !map.currencyCode || !normalizeCurrencyCode(row[map.currencyCode]);
+}
+
 function guessFieldMap(rows: IncomingRow[]): FieldMap {
   if (!rows.length) return {};
   const columns = Array.from(
@@ -1153,7 +1201,10 @@ function guessFieldMap(rows: IncomingRow[]): FieldMap {
     status: find(/status/, /state/),
     memberId: find(/member/, /player/, /profile/),
     accountId: find(/account/, /store/, /service/),
-    priceTRY: find(/price/, /cost/),
+    price: find(/^(?!.*currency).*(price|cost)/),
+    currencyCode: find(/currency/),
+    // Leaves out "last played", and columns in minutes, which would be read as hours.
+    playedHours: find(/^(?!.*(last|min|week)).*(hours.*play|play.*hours|play ?time|^hours?$)/),
     acquiredAt: find(/acquired/, /added/, /date/),
     ocScore: find(/opencritic/, /critic/, /score/),
     ttbMedianMainH: find(/ttb/, /howlong/, /main/),
