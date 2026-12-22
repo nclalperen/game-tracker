@@ -769,16 +769,20 @@ const STEAM_PRICES_IN_CENTS_KEY = "steamPrices.inCents";
 
 /**
  * Older versions saved some Steam prices in cents and others in whole units, and the rows look
- * alike. They can be fetched again, so all of them go, once, before the app reads any. The marker
+ * alike. The "Wishlist" button in Deals copied them onto the wishlist too. They can be fetched
+ * again, so all of them go, once, before the app reads any. Wishlist games stay. The marker
  * sits in `settings`, so a backup from an older version brings its rows back without it.
  */
 db.on(
   "ready",
   async () => {
     try {
-      await db.transaction("rw", db.settings, db.steamPrices, async () => {
+      await db.transaction("rw", db.settings, db.steamPrices, db.wishlists, async () => {
         if (await db.settings.get(STEAM_PRICES_IN_CENTS_KEY)) return;
         await db.steamPrices.clear();
+        await db.wishlists.toCollection().modify((item, ref) => {
+          ref.value = withoutSteamAmounts(item);
+        });
         await db.settings.put({ key: STEAM_PRICES_IN_CENTS_KEY, value: true });
       });
     } catch (error) {

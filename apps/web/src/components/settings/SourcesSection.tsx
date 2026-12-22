@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { db, upsertSteamPriceRow } from "@/db";
+import { db, getSteamPriceRow, notifyWishlistChanged, upsertSteamPriceRow } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { getPrice } from "@/desktop/steamBridge";
@@ -46,13 +46,22 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
   return updated;
 }
 
-async function updatePrices(onProgress: Progress): Promise<number> {
+/** Every library game, then the wishlist games that are not in the library. */
+async function gamesToPrice(): Promise<{ appid?: number | null; libraryId?: string }[]> {
   const rows = await db.library.toArray();
+  const identities = await db.identities.bulkGet(rows.map((row) => row.identityId));
+  const games = rows.map((row, index) => ({ appid: identities[index]?.appid, libraryId: row.id }));
+  const owned = new Set(games.map((game) => game.appid));
+  const wished = new Set((await db.wishlists.toArray()).map((item) => item.appid));
+  return [...games, ...[...wished].filter((appid) => appid > 0 && !owned.has(appid)).map((appid) => ({ appid }))];
+}
+
+async function updatePrices(onProgress: Progress): Promise<number> {
+  const games = await gamesToPrice();
   let updated = 0;
   let lastError: unknown = null;
-  for (const [index, row] of rows.entries()) {
-    onProgress(index + 1, rows.length);
-    const appid = (await db.identities.get(row.identityId))?.appid;
+  for (const [index, { appid, libraryId }] of games.entries()) {
+    onProgress(index + 1, games.length);
     if (!appid) continue;
     // Read for each game, because the region can be changed while this runs.
     const region = await getSteamRegion();
@@ -61,15 +70,20 @@ async function updatePrices(onProgress: Progress): Promise<number> {
       if (!price) continue;
       const { currency, initial, final, discountPercent, lastFetchedISO } = price;
       const saved = await saveForRegion(region, async () => {
-        await upsertSteamPriceRow({ appid, currency, initial, final, discountPercent, lastFetchedISO });
-        await fillMissingPrice(row.id, final / 100, currency);
+        const amounts = { currency, initial, final, discountPercent, lastFetchedISO };
+        await db.wishlists.where("appid").equals(appid).modify(amounts);
+        // A saved Steam price is shown before the wishlist's own. Adding one for a game that is only
+        // on the wishlist would hide the prices of later wishlist syncs, and keep the game in Deals.
+        if (libraryId || (await getSteamPriceRow(appid))) await upsertSteamPriceRow({ appid, ...amounts });
+        if (libraryId) await fillMissingPrice(libraryId, final / 100, currency);
       });
       if (saved) updated++;
     } catch (error) {
-      console.error("Price update failed for", row.id, error);
+      console.error("Price update failed for", appid, error);
       lastError = error;
     }
   }
+  if (updated) notifyWishlistChanged();
   if (lastError && !updated) throw new Error("Steam could not be reached. Check your internet connection and try again.");
   return updated;
 }
@@ -180,7 +194,7 @@ function UpdateAllCard({ openCritic }: { openCritic: boolean }) {
     });
 
   return (
-    <SettingsCard title="Update every game" description="Looks up each game in your library again. A big library takes a while.">
+    <SettingsCard title="Update every game" description="Looks up each game in your library again. Steam prices are also updated for your wishlist. Many games take a while.">
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
