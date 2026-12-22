@@ -174,6 +174,83 @@ test("closing the save dialog is not an error and does not count as a backup", a
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+for (const [name, sentence] of [
+  ["NotAllowedError", "The backup was not saved, because writing there isn't allowed. Pick another folder."],
+  ["QuotaExceededError", "The backup was not saved, because the disk is full. Free some space, or pick another disk."],
+  ["InvalidStateError", "The backup could not be saved there. Try again, or pick another folder."],
+]) {
+  test(`a write that fails with ${name} is told in one sentence and is not a backup`, async ({ page }) => {
+    await page.addInitScript((errorName) => {
+      Object.assign(window, {
+        showSaveFilePicker: async () => ({
+          name: "picked.json",
+          createWritable: () => Promise.reject(new DOMException("raw browser text", errorName)),
+        }),
+      });
+    }, name);
+    await openSettings(page);
+    await page.getByRole("button", { name: "Save a backup" }).click();
+    await expect(page.getByRole("alert")).toHaveText(sentence);
+    await expect(page.getByText("Never backed up.")).toBeVisible();
+  });
+}
+
+/** Stand in for the Windows app: `answer` is what its save command gives back. */
+async function mockWindowsApp(page: Page, answer: { name: string | null } | { error: string }) {
+  await page.addInitScript((given) => {
+    const saves: unknown[] = [];
+    Object.assign(window, {
+      __saves: saves,
+      showSaveFilePicker: () => {
+        throw new Error("the browser's own save dialog was used");
+      },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string, args: unknown) => {
+          if (command === "secrets_status") {
+            const none = { set: false, hint: null, source: null };
+            return { rawg: none, steam: none, opencritic: none };
+          }
+          if (command !== "save_backup_cmd") return null;
+          saves.push(args);
+          if ("error" in given) throw given.error;
+          return given.name;
+        },
+      },
+    });
+  }, answer);
+}
+
+test("the Windows app saves through its own command", async ({ page }) => {
+  await mockWindowsApp(page, { name: "mine.json" });
+  await openSettings(page);
+  await page.getByRole("button", { name: "Save a backup" }).click();
+  await expect(page.getByText("Saved and checked: mine.json.")).toBeVisible();
+  await expect(page.getByText(/Last backup:/)).toBeVisible();
+  const [save] = await page.evaluate(() => (window as any).__saves);
+  expect(save.suggestedName).toMatch(/^game-tracker-backup-.*\.json$/);
+  expect(JSON.parse(save.contents).format).toBe("game-tracker-backup");
+});
+
+test("closing the Windows save window is not an error and does not count as a backup", async ({ page }) => {
+  await mockWindowsApp(page, { name: null });
+  await openSettings(page);
+  await page.getByRole("button", { name: "Save a backup" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__saves.length)).toBe(1);
+  await expect(page.getByRole("button", { name: "Save a backup" })).toBeEnabled();
+  await expect(page.getByText("Never backed up.")).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a failed save in the Windows app shows its sentence and is not a backup", async ({ page }) => {
+  const error = "The backup was not saved, because Windows doesn't allow writing there. Pick another folder.";
+  await mockWindowsApp(page, { error });
+  await openSettings(page);
+  await page.getByRole("button", { name: "Save a backup" }).click();
+  await expect(page.getByRole("alert")).toHaveText(error);
+  await expect(page.getByText("Never backed up.")).toBeVisible();
+});
+
 test("the import wizard points a backup file to Settings", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Choose a file" }).click();

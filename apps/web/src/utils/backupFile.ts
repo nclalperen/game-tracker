@@ -1,5 +1,7 @@
 import { db, getSetting, setSetting } from "@/db";
+import { isTauri, saveBackupWithDialog } from "@/desktop/bridge";
 import { createBackup } from "@/utils/backup";
+import { UserError } from "@/utils/userError";
 
 const LAST_BACKUP_KEY = "backup.lastAtISO";
 
@@ -67,12 +69,20 @@ export function downloadFile(content: string, type: string, name: string) {
 }
 
 /**
- * Save a backup file. Where the browser has a save dialog, the file is read back
- * and compared; otherwise it is a normal download, which a page can't check.
+ * Save a backup file. The Windows app and browsers with a save dialog read the file
+ * back and compare it; otherwise it is a normal download, which a page can't check.
  * Returns null if the user closes the save dialog.
  */
 export async function saveBackupFile(): Promise<SavedBackup | null> {
   const suggestedName = `game-tracker-backup-${fileStamp()}.json`;
+  if (isTauri) {
+    const backup = await createBackup();
+    const name = await saveBackupWithDialog(suggestedName, JSON.stringify(backup));
+    if (name === null) return null;
+    await setSetting(LAST_BACKUP_KEY, backup.createdAtISO);
+    return { name, verified: true, counts: countTables(backup.tables) };
+  }
+
   const picker = (window as { showSaveFilePicker?: SaveFilePicker }).showSaveFilePicker;
   let handle: FileSystemFileHandle | null = null;
   if (picker) {
@@ -91,10 +101,16 @@ export async function saveBackupFile(): Promise<SavedBackup | null> {
   const backup = await createBackup();
   const content = JSON.stringify(backup);
   if (handle) {
-    const writer = await handle.createWritable();
-    await writer.write(content);
-    await writer.close();
-    if ((await (await handle.getFile()).text()) !== content) {
+    let saved: string;
+    try {
+      const writer = await handle.createWritable();
+      await writer.write(content);
+      await writer.close();
+      saved = await (await handle.getFile()).text();
+    } catch (error) {
+      throw new UserError(describeWriteError(error), error);
+    }
+    if (saved !== content) {
       throw new Error("The backup did not save correctly. Try again, or pick another folder.");
     }
   } else {
@@ -102,6 +118,18 @@ export async function saveBackupFile(): Promise<SavedBackup | null> {
   }
   await setSetting(LAST_BACKUP_KEY, backup.createdAtISO);
   return { name: handle?.name ?? suggestedName, verified: handle !== null, counts: countTables(backup.tables) };
+}
+
+function describeWriteError(error: unknown): string {
+  switch (error instanceof DOMException ? error.name : null) {
+    case "NotAllowedError":
+    case "NoModificationAllowedError":
+      return "The backup was not saved, because writing there isn't allowed. Pick another folder.";
+    case "QuotaExceededError":
+      return "The backup was not saved, because the disk is full. Free some space, or pick another disk.";
+    default:
+      return "The backup could not be saved there. Try again, or pick another folder.";
+  }
 }
 
 export async function getLastBackupISO(): Promise<string | null> {
