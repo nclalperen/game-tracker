@@ -43,6 +43,7 @@ import {
   type LibraryItem,
   type MergedGames,
   type MergeOptions,
+  type UnclearReason,
   type Account,
   nanoid,
 } from "@tracker/core";
@@ -109,8 +110,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
-  /** How many entries the last import added. The other rows were there before. */
-  const [addedRows, setAddedRows] = useState(0);
+  /** The last import: entries it added, and rows it left out. The other rows were there before. */
+  const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
   const [autoStartEnrich, setAutoStartEnrich] = useState(true);
   const [steamId, setSteamId] = useState<string | null>(null);
   const [steamRegion, setSteamRegion] = useState("us");
@@ -476,7 +477,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         await db.library.bulkPut(result.library);
         return result;
       });
-      setAddedRows(merged.newEntries);
+      setOutcome({ added: merged.newEntries, notImported: merged.notImported.length });
       const identityById = new Map(merged.identities.map((identity) => [identity.id, identity]));
       setPendingEnrichRows(
         merged.library.map((item) => ({
@@ -588,7 +589,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         {step === "enrich" && (
           <EnrichStep
             pendingRows={pendingEnrichRows}
-            addedRows={addedRows}
+            outcome={outcome}
             autoStart={autoStartEnrich}
             onStart={handleStartEnrichment}
             onClose={handleClose}
@@ -860,7 +861,8 @@ function ReviewStep({
   autoStart: boolean;
   onAutoStartChange: (value: boolean) => void;
 }) {
-  const library = preview.library.filter((item) => !leftOut.has(item.id));
+  const unclear = new Set(merged.notImported.map((row) => row.id));
+  const library = preview.library.filter((item) => !leftOut.has(item.id) && !unclear.has(item.id));
   const topRows = library.slice(0, 6);
   const identityById = new Map(preview.identities.map((i) => [i.id, i] as const));
   const withoutLink = new Set(preview.withoutLink);
@@ -885,6 +887,45 @@ function ReviewStep({
         <p>
           <strong>{describeMerge(merged)}</strong>
         </p>
+        {merged.notImported.length ? (
+          <div>
+            <p>
+              {merged.notImported.length === 1
+                ? "1 row is not imported, because it fits more than one game or entry:"
+                : `${merged.notImported.length} rows are not imported, because each fits more than one game or entry:`}
+            </p>
+            <ul aria-label="Rows not imported" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.notImported.map(({ id, title, reason }) => (
+                <li key={id}>
+                  {title}: {UNCLEAR[reason].why}
+                </li>
+              ))}
+            </ul>
+            <p className="text-zinc-600">
+              {(Object.keys(UNCLEAR) as UnclearReason[])
+                .filter((reason) => merged.notImported.some((row) => row.reason === reason))
+                .map((reason) => UNCLEAR[reason].help)
+                .join(" ")}
+            </p>
+          </div>
+        ) : null}
+        {merged.withoutNumber.length ? (
+          <div>
+            <p>
+              {merged.withoutNumber.length === 1
+                ? "1 of your games stays as it is, without a Steam number, because other games have the same title:"
+                : `${merged.withoutNumber.length} of your games stay as they are, without a Steam number, because other games have the same titles:`}
+            </p>
+            <ul aria-label="Games without a Steam number" className="max-h-32 list-disc overflow-auto pl-5">
+              {merged.withoutNumber.map((title, index) => (
+                <li key={index}>{title}</li>
+              ))}
+            </ul>
+            <p className="text-zinc-600">
+              If yours is one of the games in this import, enter its "Steam app ID" in the game's editor before you import.
+            </p>
+          </div>
+        ) : null}
         {merged.repeated.length ? (
           <div>
             <p>
@@ -908,7 +949,7 @@ function ReviewStep({
             ))}
           </ul>
         ) : null}
-        {!merged.knownGames ? null : preview.merge.mode === "refresh" ? (
+        {!merged.knownGames && !merged.notImported.length ? null : preview.merge.mode === "refresh" ? (
           <p className="text-zinc-600">Games you have keep their title, price and status. Steam updates the hours played.</p>
         ) : (
           <div>
@@ -991,7 +1032,7 @@ function ReviewStep({
         <button type="button" className="btn-ghost" onClick={onBack} disabled={importing}>
           Back
         </button>
-        <button type="button" className="btn" onClick={onImport} disabled={importing || !library.length}>
+        <button type="button" className="btn" onClick={onImport} disabled={importing || !(library.length + unclear.size)}>
           {importing ? "Importing..." : "Import rows"}
         </button>
       </div>
@@ -1001,7 +1042,7 @@ function ReviewStep({
 
 function EnrichStep({
   pendingRows,
-  addedRows,
+  outcome,
   autoStart,
   onStart,
   onClose,
@@ -1012,7 +1053,7 @@ function EnrichStep({
   halt,
 }: {
   pendingRows: EnrichRow[];
-  addedRows: number;
+  outcome: { added: number; notImported: number };
   autoStart: boolean;
   onStart: () => void;
   onClose: () => void;
@@ -1057,7 +1098,14 @@ function EnrichStep({
         </header>
         {!hasSession && pendingRows.length > 0 && (
           <p className="text-sm text-zinc-600">
-            {describeImported(pendingRows.length, addedRows)}
+            {describeImported(pendingRows.length, outcome.added)}
+          </p>
+        )}
+        {outcome.notImported > 0 && (
+          <p className="text-sm text-zinc-600">
+            {outcome.notImported === 1
+              ? "1 row was not imported, because it fits more than one game or entry."
+              : `${outcome.notImported} rows were not imported, because each fits more than one game or entry.`}
           </p>
         )}
         {hasSession && (
@@ -1283,6 +1331,22 @@ function mergePreview(
     { ...merge, mode: merge.mode === "fill" && useFileValues ? "replace" : merge.mode },
   );
 }
+
+/** Why a row is not imported, and what helps. */
+const UNCLEAR: Record<UnclearReason, { why: string; help: string }> = {
+  numbers: {
+    why: "several games have this title, and the row has no Steam link.",
+    help: "A Steam link in the file tells games of one title apart.",
+  },
+  stores: {
+    why: "it is there for several stores, and the row names none.",
+    help: "A store in the file shows which entry is meant.",
+  },
+  copies: {
+    why: "you have it more than once, and the row fits more than one of them.",
+    help: "Delete the copy you don't need, or enter the \"Steam app ID\" of one in the game's editor and put a Steam link in the file.",
+  },
+};
 
 const countOf = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 

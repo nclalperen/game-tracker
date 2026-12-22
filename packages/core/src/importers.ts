@@ -85,7 +85,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
   const library: LibraryItem[] = [];
   const withoutLink: string[] = [];
   let skipped = 0;
-  const identitiesByKey = new Map<string, Identity[]>();
+  const identitiesByKey = new Map<string, Identity>();
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
 
@@ -102,20 +102,16 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     const platform =
       normalizePlatform(cell(r, map.platform)) ?? "PC";
 
-    // Title and platform make a game, but two Steam numbers mean two games.
-    const key = `${title.toLowerCase()}__${platform}`;
+    // Rows of one title and platform are a game, but not if only one has a Steam number
+    // or the numbers differ. `mergeGames` decides which of those belong together.
     const appid = extractSteamAppIdFromRow(r);
-    const namesakes = identitiesByKey.get(key) ?? [];
-    let identity =
-      appid == null
-        ? namesakes[0]
-        : namesakes.find((other) => other.appid === appid) ?? namesakes.find((other) => other.appid == null);
+    const key = `${title.toLowerCase()}__${platform}__${appid ?? ""}`;
+    let identity = identitiesByKey.get(key);
     if (!identity) {
-      identity = { id: `id-${nanoid()}`, title, platform };
+      identity = { id: `id-${nanoid()}`, title, platform, ...(appid != null ? { appid } : {}) };
       identities.push(identity);
-      identitiesByKey.set(key, [...namesakes, identity]);
+      identitiesByKey.set(key, identity);
     }
-    if (appid != null) identity.appid = appid;
 
     // Status / member
     const status: Status =

@@ -291,3 +291,122 @@ for (const source of ["a spreadsheet", "Steam"]) {
     expect((await tables(page)).identities).toHaveLength(1);
   });
 }
+
+const notImported = (page: Page) => page.getByRole("list", { name: "Rows not imported" }).getByRole("listitem");
+
+/** Puts two games of one title into the library, with ids in the given order. */
+const addPreys = (page: Page, ids: readonly [string, string]) =>
+  page.evaluate(async (ids) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const games = [
+      { appid: 3970, status: "Beaten", price: 5 },
+      { appid: 480490, status: "Playing", price: 20 },
+    ];
+    for (const [index, { appid, ...row }] of games.entries()) {
+      await db.identities.add({ id: ids[index], title: "Prey", platform: "PC", appid });
+      await db.library.add({ id: ids[index], identityId: ids[index], memberId: "everyone", currencyCode: "EUR", ...row });
+    }
+  }, ids);
+
+for (const ids of [["a", "b"], ["b", "a"]] as const) {
+  test(`a row that fits two games changes neither and is named (ids ${ids.join(", ")})`, async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByRole("heading", { name: "Where are your games now?" })).toBeVisible();
+    await addPreys(page, ids);
+    const before = await tables(page);
+    for (const useFile of [false, true]) {
+      await review(page, "Title,Status,Price,Currency\nPrey,Abandoned,25,EUR\n");
+      if (useFile) await fileValues(page).check();
+      await expect(page.getByText("0 rows with 0 games detected.")).toBeVisible();
+      await expect(notImported(page)).toHaveText(["Prey: several games have this title, and the row has no Steam link."]);
+      await page.getByRole("button", { name: "Import rows" }).click();
+      await expect(page.getByText("1 row was not imported, because it fits more than one game or entry.")).toBeVisible();
+      await expect(page.getByText("ready for enrichment")).toHaveCount(0);
+      expect(await tables(page)).toEqual(before);
+    }
+  });
+}
+
+test("a row that fits two games or two stores of its own file is left out", async ({ page }) => {
+  const file = [
+    "Title,Store,Status,Price,Currency,Link",
+    "Prey,,Abandoned,25,EUR,",
+    `Prey,,Beaten,5,EUR,${steamLink(3970)}`,
+    `Prey,,Playing,20,EUR,${steamLink(480490)}`,
+    "Hades,,Abandoned,7,EUR,",
+    "Hades,Steam,Owned,1,EUR,",
+    "Hades,Epic,Owned,2,EUR,",
+  ].join("\n");
+  const expected = [["Hades", "Owned", 1, "EUR", null], ["Hades", "Owned", 2, "EUR", null], ...TWO_PREYS];
+  for (const useFile of [false, true]) {
+    await review(page, file);
+    if (useFile) await fileValues(page).check();
+    await expect(page.getByText("4 rows with 3 games detected.")).toBeVisible();
+    await expect(notImported(page)).toHaveText([/^Prey: several games/, "Hades: it is there for several stores, and the row names none."]);
+    await finish(page);
+    await expect(page.getByText("2 rows were not imported")).toBeVisible();
+    expect(await readGames(page)).toEqual(expected);
+  }
+});
+
+for (const order of [[3970, 480490], [480490, 3970]]) {
+  test(`your Prey without a number stays beside the two from Steam (${order[0]} first)`, async ({ page }) => {
+    await mockSteam(page, order.map((appid) => ({ appid, name: "Prey", minutes: appid === 3970 ? 30 : 120 })));
+    const mine = "Title,Status,Price,Currency\nPrey,Abandoned,7,EUR\n";
+    const stays = page.getByRole("list", { name: "Games without a Steam number" }).getByRole("listitem");
+    await review(page, mine);
+    await page.getByLabel("Start desktop enrichment after import").uncheck();
+    await finish(page);
+
+    await importFromSteam(page, "2 games are new.");
+    expect(await readGames(page)).toEqual([
+      ["Prey", "Abandoned", 7, "EUR", null],
+      ["Prey", "Owned", null, null, 120],
+      ["Prey", "Owned", null, null, 30],
+    ]);
+    const before = await tables(page);
+    expect(before.identities.map(({ appid }) => appid ?? 0).sort((a, b) => Number(a) - Number(b))).toEqual([0, 3970, 480490]);
+
+    await review(page, mine);
+    await fileValues(page).check();
+    await expect(page.getByText("0 games are new, and you already have 1.")).toBeVisible();
+    await expect(notImported(page)).toHaveCount(0);
+    await page.getByLabel("Start desktop enrichment after import").uncheck();
+    await finish(page);
+    await openWizard(page);
+    await page.getByTitle("Fetch owned games from Steam").click();
+    await expect(stays).toHaveText(["Prey"]);
+    await page.getByLabel("Start desktop enrichment after import").uncheck();
+    await finish(page);
+    expect(await tables(page)).toEqual(before);
+  });
+}
+
+test("the exported list with two games of one title changes nothing, and gives both back", async ({ page, browser, baseURL }) => {
+  await review(page, [HEADER, ...PREYS].join("\n"));
+  await finish(page);
+  const before = await tables(page);
+
+  await page.goto("/settings#keys");
+  await page.evaluate(() => Reflect.deleteProperty(window, "showSaveFilePicker"));
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export games as CSV" }).click();
+  const file = await readFile(await (await download).path(), "utf8");
+  for (const useFile of [false, true]) {
+    await review(page, file);
+    if (useFile) await fileValues(page).check();
+    await finish(page);
+    expect(await tables(page)).toEqual(before);
+  }
+
+  const context = await browser.newContext({ baseURL });
+  const other = await context.newPage();
+  await review(other, file);
+  await expect(other.getByText("2 games are new.")).toBeVisible();
+  await finish(other);
+  expect(await readGames(other)).toEqual(TWO_PREYS);
+  const { identities, library } = await tables(other);
+  const status = (appid: number) => library.find((row) => row.identityId === identities.find((game) => game.appid === appid)?.id)?.status;
+  expect([status(3970), status(480490)]).toEqual(["Beaten", "Playing"]);
+  await context.close();
+});

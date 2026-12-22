@@ -232,7 +232,7 @@ describe("games of one title in a file", () => {
   };
   it("are apart if their Steam numbers differ, else one", () => {
     expect(appids(3970, 480490, 3970)).toEqual([3970, 480490, 3970]);
-    expect(appids(undefined, 3970, 480490, undefined)).toEqual([3970, 3970, 480490, 3970]);
+    expect(appids(undefined, 3970, 480490, undefined)).toEqual([undefined, 3970, 480490, undefined]);
   });
 });
 
