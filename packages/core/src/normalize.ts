@@ -48,6 +48,14 @@ export function parseHours(value: unknown): number | undefined {
   return parseAmount(text);
 }
 
+/** Drop trademark signs and colons, which game databases often leave out of names. */
+export function cleanSearchTitle(title: string): string {
+  return title
+    .replace(/[\u2122\u00ae\u00a9:]|\((?:tm|r|c)\)/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 export function normalizePlatform(s?: string): Platform | undefined {
   if (!s) return;
   const t = s.trim().toLowerCase();

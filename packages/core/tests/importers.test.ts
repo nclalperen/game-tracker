@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractTitle, rowsToEntities } from "../src/importers";
-import { parseAmount, parseHours, pricePerHour } from "../src/normalize";
+import { cleanSearchTitle, parseAmount, parseHours, pricePerHour } from "../src/normalize";
 
 const titles = (rows: Record<string, string>[], map: Parameters<typeof rowsToEntities>[1]) =>
   rowsToEntities(rows, map).identities.map((identity) => identity.title);
@@ -104,4 +104,13 @@ describe("parseHours", () => {
 it("pricePerHour keeps cents, so small amounts don't become 0", () => {
   expect(pricePerHour(5, 20)).toBe(0.25);
   expect(pricePerHour(299, 17)).toBe(17.59);
+});
+
+describe("cleanSearchTitle", () => {
+  it.each([
+    ["Tetris Effect: Connected", "Tetris Effect Connected"],
+    ["The Crew™ 2", "The Crew 2"],
+    ["Dark Souls(R) III", "Dark Souls III"],
+    ["NieR:Automata", "NieR Automata"],
+  ])("searches for %s as %s", (title, cleaned) => expect(cleanSearchTitle(title)).toBe(cleaned));
 });

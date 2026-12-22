@@ -1,13 +1,10 @@
+import { cleanSearchTitle } from "@tracker/core";
 import { isTauri, fetchHLTB } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { useVendorFlag, isVendorEnabled } from "@/state/vendorFlags";
 
 export function useHLTB() {
   const enabled = useVendorFlag("hltb");
-
-  function cleanTitle(t: string) {
-    return t.replace(/[Trc:]/g, "").replace(/\s+/g, " ").trim();
-  }
 
   async function fetchTTB(title: string, platform?: string): Promise<{
     mainMedianHours: number | null;
@@ -28,7 +25,7 @@ export function useHLTB() {
 
     if (isTauri) {
       try {
-        const res = await fetchHLTB(cleanTitle(title));
+        const res = await fetchHLTB(cleanSearchTitle(title));
         return {
           mainMedianHours: res.mainMedianHours ?? null,
           source: res.source,
