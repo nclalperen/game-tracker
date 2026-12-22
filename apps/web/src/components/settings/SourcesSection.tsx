@@ -1,21 +1,19 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { db } from "@/db";
+import { db, upsertSteamPriceRow } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
-import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
+import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { getPrice } from "@/desktop/steamBridge";
 import { getKeyStatuses, isMissingKeyError, MissingKeyError, useKeyStatuses } from "@/state/apiKeys";
 import {
   fillMissingPrice,
   isOpenCriticRefusal,
-  saveSteamPrice,
   useEnrichmentRunner,
 } from "@/state/enrichmentRunner";
+import { getSteamRegion } from "@/state/steamRegion";
 import { setVendorFlag, useVendorFlag, type VendorKey } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { CheckRow, SettingsCard, StatusLine, useTask } from "./ui";
-
-const PRICE_FALLBACK_REGIONS = ["us", "gb", "eu", "de", "fr", "tr", "jp", "au"];
 
 function useLocalFlag(key: string) {
   const [enabled, setEnabled] = useState(() => localStorage.getItem(key) === "1");
@@ -48,27 +46,19 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
   return updated;
 }
 
-async function findSteamPrice(appid: number, region: string) {
-  for (const candidate of [region, ...PRICE_FALLBACK_REGIONS.filter((code) => code !== region)]) {
-    const result = await fetchSteamPrice(appid, candidate).catch(() => null);
-    if (result) return result;
-  }
-  return null;
-}
-
 async function updatePrices(onProgress: Progress): Promise<number> {
-  const region = (localStorage.getItem("steam_cc") || "us").toLowerCase();
   const rows = await db.library.toArray();
   let updated = 0;
   for (const [index, row] of rows.entries()) {
     onProgress(index + 1, rows.length);
     const identity = await db.identities.get(row.identityId);
     if (!identity?.appid) continue;
-    const result = await findSteamPrice(identity.appid, region);
-    if (!result) continue;
-    const fullAnswer = await getPrice(identity.appid).catch(() => null);
-    await saveSteamPrice(identity.appid, result.price, result.currency, fullAnswer);
-    await fillMissingPrice(row.id, result.price, result.currency);
+    // Read for each game, because the region can be changed while this runs.
+    const price = await getPrice(identity.appid, await getSteamRegion(), { fresh: true }).catch(() => null);
+    if (!price) continue;
+    const { currency, initial, final, discountPercent, lastFetchedISO } = price;
+    await upsertSteamPriceRow({ appid: identity.appid, currency, initial, final, discountPercent, lastFetchedISO });
+    await fillMissingPrice(row.id, final / 100, currency);
     updated++;
   }
   return updated;

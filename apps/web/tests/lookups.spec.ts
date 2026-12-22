@@ -132,7 +132,7 @@ test("a look-up after an import keeps the price you paid and counts Steam prices
 });
 
 test("Update Steam prices keeps the price you paid and stores today's price in cents", async ({ page }) => {
-  await mockDesktop(page);
+  await mockDesktop(page, { fullPrice: { currency: "USD", initial: 11998, final_: 5999, discount_percent: 50 } });
   await page.goto("/settings#sources");
   await addGames(page, [
     { id: "paid", appid: 10, price: 12.5, currencyCode: "EUR" },
@@ -140,7 +140,6 @@ test("Update Steam prices keeps the price you paid and stores today's price in c
     { id: "on-sale", appid: 30, price: 5, currencyCode: "USD" },
     { id: "not-on-steam" },
   ]);
-  await storeSteamPrice(page, { appid: 30, initial: 11998, final: 5999, discountPercent: 50 });
   await updateButton(page, "Steam prices").click();
   await expect(page.getByText("Finished. Updated prices for 3 games.")).toBeVisible();
 
@@ -151,8 +150,8 @@ test("Update Steam prices keeps the price you paid and stores today's price in c
     "not-on-steam": [null, null, null],
   });
   expect(await steamPrices(page)).toEqual({
-    10: [null, 5999, null, "USD"],
-    20: [null, 5999, null, "USD"],
+    10: [11998, 5999, 50, "USD"],
+    20: [11998, 5999, 50, "USD"],
     30: [11998, 5999, 50, "USD"],
   });
 });
@@ -203,6 +202,86 @@ for (const [answer, fullPrice, row] of [
     expect(await dealDiscount(page, 10)).toBe(row[2]);
   });
 }
+
+/** Stand in for a Steam whose prices differ per region. The free game (30) has none. */
+async function mockRegionalSteam(page: Page) {
+  await page.addInitScript(() => {
+    const asked: string[] = [];
+    const prices: Record<string, [string, number]> = { us: ["USD", 499], tr: ["USD", 237], jp: ["JPY", 57500] };
+    Object.assign(window, {
+      __asked: asked,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string, args: { appid: number; region: string; fresh?: boolean }) => {
+          if (command === "get_steam_price_try" || command === "steam_get_price") {
+            asked.push([command, args.appid, args.region, ...(args.fresh ? ["fresh"] : [])].join(" "));
+            const [currency, final] = prices[args.region];
+            if (args.appid === 30) return null;
+            return command === "steam_get_price"
+              ? { appid: args.appid, currency, initial: final * 4, final_: final, discount_percent: 75 }
+              : { price: final / 100, currency };
+          }
+          if (command.startsWith("plugin:")) return null;
+          throw `${command} is not mocked`;
+        },
+      },
+    });
+  });
+}
+
+const asked = (page: Page) => page.evaluate(() => (window as unknown as { __asked: string[] }).__asked.splice(0));
+
+const setRegion = (page: Page, region: string) =>
+  page.evaluate(async (value) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.settings.put({ key: "steam.region", value });
+  }, region);
+
+test("every Steam price is asked for in the region from Settings, and only there", async ({ page }) => {
+  await mockRegionalSteam(page);
+  await page.goto("/settings#sources");
+  await setRegion(page, "tr");
+  await addGames(page, [{ id: "looked-up", appid: 10 }]);
+  await lookUpAll(page);
+  expect(await asked(page)).toEqual(["get_steam_price_try 10 tr"]);
+  expect((await paid(page))["looked-up"]).toEqual([2.37, 2.37, "USD"]);
+
+  await addGames(page, [{ id: "updated", appid: 20 }, { id: "free", appid: 30 }]);
+  await updateButton(page, "Steam prices").click();
+  await expect(page.getByText("Finished. Updated prices for 2 games.")).toBeVisible();
+  expect((await asked(page)).sort()).toEqual([10, 20, 30].map((appid) => `steam_get_price ${appid} tr fresh`));
+  expect(await steamPrices(page)).toEqual({ 10: [948, 237, 75, "USD"], 20: [948, 237, 75, "USD"] });
+  expect((await paid(page)).updated).toEqual([2.37, 2.37, "USD"]);
+
+  await addGames(page, [{ id: "opened", appid: 40 }]);
+  await page.goto("/");
+  const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere opened" });
+  await card.getByRole("button", { name: "Zzyx Nowhere opened", exact: true }).click();
+  const now = card.locator("dl > div").filter({ hasText: "Steam price now" });
+  await expect(now.locator("dd")).toHaveText("$2.37");
+  expect(new Set(await asked(page))).toEqual(new Set(["steam_get_price 40 tr"]));
+
+  await page.getByRole("button", { name: "Edit Zzyx Nowhere free" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit Zzyx Nowhere free" });
+  await dialog.getByRole("button", { name: "Steam price", exact: true }).click();
+  await expect(dialog.getByRole("status")).toHaveText("Steam has no price for this game.");
+  expect(await asked(page)).toEqual(["get_steam_price_try 30 tr"]);
+});
+
+test("choosing another region drops the prices of the old one", async ({ page }) => {
+  await mockRegionalSteam(page);
+  await page.goto("/settings#steam");
+  await addGames(page, [{ id: "game", appid: 10 }]);
+  await storeSteamPrice(page, { appid: 10, initial: 499, final: 499, discountPercent: 0 });
+  const region = page.getByLabel("Region");
+  await region.selectOption("us");
+  await region.selectOption("jp");
+  await expect.poll(() => steamPrices(page)).toEqual({});
+
+  await lookUpAll(page);
+  expect((await paid(page)).game).toEqual([575, 575, "JPY"]);
+  expect(await page.evaluate(() => localStorage.getItem("steam_cc"))).toBe("jp");
+});
 
 const THREE_GAMES = [{ id: "one" }, { id: "two" }, { id: "three" }];
 

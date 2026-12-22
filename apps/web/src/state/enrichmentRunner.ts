@@ -13,8 +13,8 @@ import {
 } from "@/db";
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
-import type { SteamPrice } from "@/desktop/steamBridge";
 import { getKeyStatuses, isMissingKeyError } from "@/state/apiKeys";
+import { getSteamRegion } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { isSourceRefused } from "@/utils/sourceErrors";
@@ -45,7 +45,6 @@ export type RunnerSnapshot = {
   currentRowId: string | null;
   queue: EnrichRowSnapshot[];
   recent: EnrichRowSummary[];
-  region?: string;
   finished: boolean;
   message?: string | null;
   isDesktop: boolean;
@@ -85,19 +84,12 @@ const enum TtbPriority {
 
 /**
  * Store today's Steam price in cents. The look-up only knows the final price, so the discount comes
- * from Steam's full answer or from the stored row, if one has this same price. Otherwise it stays
- * unknown, and the details ask for it.
+ * from the stored row, if it has this same price. Otherwise it stays unknown, and the details ask for it.
  */
-export async function saveSteamPrice(
-  appid: number,
-  price: number,
-  currency: string,
-  fullAnswer?: SteamPrice | null,
-): Promise<void> {
+async function saveSteamPrice(appid: number, price: number, currency: string): Promise<void> {
   const final = Math.round(price * 100);
-  const same = [fullAnswer, await getSteamPriceRow(appid)].find(
-    (known) => known?.final === final && known.currency === currency,
-  );
+  const stored = await getSteamPriceRow(appid);
+  const same = stored?.final === final && stored.currency === currency ? stored : undefined;
   await upsertSteamPriceRow({
     appid,
     currency,
@@ -141,7 +133,6 @@ class EnrichmentRunner {
   private recent: EnrichRowSummary[] = [];
   private message: string | null = null;
   private finished = false;
-  private region?: string;
   private phase: RunnerPhase = "idle";
   private initStartedAt: number | null = null;
   private pendingActiveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -257,7 +248,7 @@ class EnrichmentRunner {
     return this.snapshot;
   }
 
-  async start(rows: EnrichRow[], opts?: { region?: string }) {
+  async start(rows: EnrichRow[]) {
     if (!rows.length) return;
     this.cancel();
     this.touchedIdentityIds.clear();
@@ -305,7 +296,6 @@ class EnrichmentRunner {
     this.currentRowId = null;
     this.finished = false;
     this.message = null;
-    this.region = opts?.region;
     this.phase = "init";
     this.initStartedAt = now;
     this.clearPendingActiveTimer();
@@ -622,7 +612,7 @@ class EnrichmentRunner {
       } else {
         const steam = await this.tryWithRetries("steam", row, async () => {
           await this.awaitBudget("steam");
-          return fetchSteamPrice(row.appid!, this.region);
+          return fetchSteamPrice(row.appid!, await getSteamRegion());
         });
         if (steam.kind === "paused") {
           row.status = "paused";
@@ -997,7 +987,6 @@ class EnrichmentRunner {
     this.paused = true;
     this.currentRowId = null;
     this.finished = false;
-    this.region = stored.region;
     this.queue = stored.queue.map<InternalRow>((row) => ({
       ...row,
       status: row.status === "fetching" ? "paused" : row.status,
@@ -1030,7 +1019,6 @@ class EnrichmentRunner {
       currentRowId: this.currentRowId,
       queue: this.queue.map((row) => ({ ...row })),
       recent: [...this.recent],
-      region: this.region,
       finished: this.finished,
       message: this.message,
       isDesktop: isTauri,
@@ -1050,7 +1038,6 @@ class EnrichmentRunner {
         paused: this.paused,
         totalRows: this.queue.length,
         completedCount: this.queue.filter((row) => row.status === "done").length,
-        region: this.region,
         queue: this.queue.map((row) => ({ ...row })),
         recent: [...this.recent],
         phase: this.phase,

@@ -38,6 +38,7 @@ import {
   getRecentlyPlayed,
   getSchemaForGame,
 } from "@/desktop/steamBridge";
+import { getSteamRegion } from "@/state/steamRegion";
 import type {
   SteamAchievementsView,
   SteamAchievementViewItem,
@@ -88,10 +89,10 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
     readRow(() => getSteamPriceRow(appid), {
       wanted: (row) => online && (isSteamPriceStale(row) || row?.discountPercent == null),
       run: async () => {
-        const fresh = await getPrice(appid);
+        const fresh = await getPrice(appid, await getSteamRegion());
         if (!fresh) return;
         const saved = await getSteamPriceRow(appid);
-        // Only the discount is missing. An answer with another price is for another region or older.
+        // Only the discount is missing. An answer with another price is older than the saved one.
         const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
         if (!isSteamPriceStale(saved) && !samePrice) return;
         await upsertSteamPriceRow({

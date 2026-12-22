@@ -21,7 +21,7 @@ export async function fetchHLTB(title: string): Promise<HLTBResult> {
   };
 }
 
-export async function fetchSteamPrice(appid: number, region?: string): Promise<SteamPriceResult> {
+export async function fetchSteamPrice(appid: number, region: string): Promise<SteamPriceResult> {
   if (!isTauri) throw new Error("Desktop-only: run Tauri to fetch Steam price.");
   const res = await invoke<{ price?: number | null; currency?: string | null }>("get_steam_price_try", {
     appid,

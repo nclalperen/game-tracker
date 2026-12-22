@@ -124,6 +124,7 @@ test("Steam prices the look-up saves after an import show the real amount", asyn
   await openGames(page, { Celeste: {}, "Portal 2": {} });
   await page.evaluate(async () => {
     const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.settings.put({ key: "steam.region", value: "jp" });
     const { getEnrichmentRunner } = await import(/* @vite-ignore */ "/src/state/enrichmentRunner.ts" as string);
     const games = [
       { id: "Celeste", identityId: "Celeste", title: "Celeste", appid: 504230 },
@@ -131,7 +132,7 @@ test("Steam prices the look-up saves after an import show the real amount", asyn
     ];
     for (const { id, appid } of games) await db.identities.update(id, { appid });
     const runner = getEnrichmentRunner();
-    await runner.start(games, { region: "jp" });
+    await runner.start(games);
     while (!runner.getSnapshot().finished) await new Promise((done) => setTimeout(done, 100));
   });
   await page.reload();
