@@ -13,6 +13,7 @@ import {
 } from "@/db";
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
+import { getKeyStatuses, isMissingKeyError } from "@/state/apiKeys";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
 import { isSourceRefused } from "@/utils/sourceErrors";
@@ -81,6 +82,41 @@ const enum TtbPriority {
   Manual = 4,
 }
 
+/** Store today's Steam price in cents. A discount we already know stays while the price is the same. */
+export async function saveSteamPrice(appid: number, price: number, currency: string): Promise<void> {
+  const final = Math.round(price * 100);
+  const known = await getSteamPriceRow(appid);
+  const same = known?.final === final && known.currency === currency;
+  await upsertSteamPriceRow({
+    appid,
+    currency,
+    initial: same ? known.initial : final,
+    final,
+    discountPercent: same ? known.discountPercent : 0,
+    lastFetchedISO: new Date().toISOString(),
+  });
+}
+
+/** Fill in a price only where the game has none: `price` is what the user paid. */
+export async function fillMissingPrice(libraryId: string, price: number, currency: string): Promise<void> {
+  await db.library.where("id").equals(libraryId).modify((row) => {
+    if (row.price != null) return;
+    row.price = price;
+    row.currencyCode = currency;
+  });
+}
+
+export function isOpenCriticOn(): boolean {
+  return localStorage.getItem("oc_enabled") === "1";
+}
+
+/** True when asking OpenCritic again can't help: the key is missing or was turned away. */
+export function isOpenCriticRefusal(error: unknown): boolean {
+  if (isMissingKeyError(error) || isSourceRefused(error)) return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /OpenCritic HTTP 40[13]\b/.test(message);
+}
+
 class EnrichmentRunner {
   private listeners = new Set<Listener>();
   private queue: InternalRow[] = [];
@@ -103,6 +139,10 @@ class EnrichmentRunner {
   // Simple client-side rate budgets and in-memory OC LRU
   /** Set once HowLongToBeat turns the app away, so the remaining games don't wait for it. */
   private hltbRefused = false;
+  /** Set once OpenCritic turns the key away. Cleared when a look-up starts or resumes. */
+  private openCriticRefused = false;
+  /** OpenCritic is asked about one game at a time, so a refusal is known before the next one. */
+  private openCriticTurn: Promise<unknown> = Promise.resolve();
   private rateMs = { steam: 600, hltb: 900, oc: 900 } as const;
   private nextAllowedAt: Record<"steam" | "hltb" | "oc", number> = {
     steam: 0,
@@ -162,19 +202,37 @@ class EnrichmentRunner {
   }
 
   private async applySteamPrice(row: InternalRow, price: number, currency: string) {
-    const normalizedPrice = Number(price);
-    if (!Number.isFinite(normalizedPrice)) return;
-    const normalizedCurrency = (currency || "").toUpperCase();
-    row.price = normalizedPrice;
-    row.currencyCode = normalizedCurrency;
+    if (!Number.isFinite(price)) return;
     try {
-      await db.library.update(row.id, {
-        price: normalizedPrice,
-        currencyCode: normalizedCurrency,
-      } as any);
+      await fillMissingPrice(row.id, price, (currency || "").toUpperCase());
+      const saved = await db.library.get(row.id);
+      row.price = saved?.price ?? null;
+      row.currencyCode = saved?.currencyCode ?? null;
     } catch (_err) {
       // Ignore Dexie write errors for price updates.
     }
+  }
+
+  private async canAskOpenCritic(): Promise<boolean> {
+    if (!isTauri || this.openCriticRefused || !isOpenCriticOn()) return false;
+    return getKeyStatuses().then(
+      (statuses) => statuses.opencritic.set,
+      () => false,
+    );
+  }
+
+  private askOpenCritic(title: string): Promise<number | null> {
+    const answer = this.openCriticTurn.then(async () => {
+      if (!(await this.canAskOpenCritic())) return null;
+      await this.awaitBudget("oc");
+      return fetchOpenCriticScore(title).catch((error) => {
+        if (!isOpenCriticRefusal(error)) throw error;
+        this.openCriticRefused = true;
+        return null;
+      });
+    });
+    this.openCriticTurn = answer.catch(() => {});
+    return answer;
   }
 
   subscribe(listener: Listener): () => void {
@@ -228,6 +286,7 @@ class EnrichmentRunner {
     }
 
     const now = Date.now();
+    this.openCriticRefused = false;
     this.sessionId = makeSessionId();
     this.startedAt = now;
     this.lastUpdated = now;
@@ -293,6 +352,7 @@ class EnrichmentRunner {
       return;
     }
 
+    this.openCriticRefused = false;
     this.halted = false;
     this.paused = false;
     this.message = null;
@@ -543,9 +603,11 @@ class EnrichmentRunner {
     identityPlatform: string | undefined,
   ): Promise<"done" | "paused" | "fallback"> {
     if (row.appid) {
-      const cachedPrice = await getSteamPriceRow(row.appid);
+      const stored = await getSteamPriceRow(row.appid);
+      // Older versions stored whole units here. A fraction gives such a row away, so ask Steam again.
+      const cachedPrice = stored && Number.isInteger(stored.final) ? stored : undefined;
       if (cachedPrice && !isSteamPriceStale(cachedPrice)) {
-        await this.applySteamPrice(row, cachedPrice.final, cachedPrice.currency);
+        await this.applySteamPrice(row, cachedPrice.final / 100, cachedPrice.currency);
       } else {
         const steam = await this.tryWithRetries("steam", row, async () => {
           await this.awaitBudget("steam");
@@ -562,14 +624,7 @@ class EnrichmentRunner {
             const { price, currency } = steam.value;
             await this.applySteamPrice(row, price, currency);
             try {
-              await upsertSteamPriceRow({
-                appid: row.appid!,
-                currency,
-                initial: price,
-                final: price,
-                discountPercent: 0,
-                lastFetchedISO: new Date().toISOString(),
-              });
+              await saveSteamPrice(row.appid!, price, currency);
             } catch (_err) {
               // Ignore Dexie write failures.
             }
@@ -578,7 +633,7 @@ class EnrichmentRunner {
           }
         } else if (steam.kind === "error") {
           if (cachedPrice) {
-            await this.applySteamPrice(row, cachedPrice.final, cachedPrice.currency);
+            await this.applySteamPrice(row, cachedPrice.final / 100, cachedPrice.currency);
             appendMessage(row, "Steam price: using cached value.");
           } else {
             appendMessage(row, steam.message);
@@ -792,7 +847,7 @@ class EnrichmentRunner {
       (row.mcScore != null && !Number.isNaN(row.mcScore)) ||
       (row.ocScore != null && !Number.isNaN(row.ocScore));
 
-    if (!criticResolved && isTauri) {
+    if (!criticResolved && (await this.canAskOpenCritic())) {
       let normalizedOcKey: string | null | undefined = undefined;
       const oc = await this.tryWithRetries("oc", row, async () => {
         if (normalizedOcKey === undefined) {
@@ -809,8 +864,7 @@ class EnrichmentRunner {
           // ignore
         }
         if (norm && this.ocLRU.has(norm)) return this.ocLRU.get(norm)! as any;
-        await this.awaitBudget("oc");
-        return fetchOpenCriticScore(row.title);
+        return this.askOpenCritic(row.title);
       });
       if (oc.kind === "paused") {
         row.status = "paused";
@@ -842,7 +896,7 @@ class EnrichmentRunner {
             }
           }
         } else {
-          appendMessage(row, "OpenCritic: not found.");
+          appendMessage(row, this.openCriticRefused ? "OpenCritic: refused the key." : "OpenCritic: not found.");
         }
       } else if (oc.kind === "error") {
         appendMessage(row, oc.message);
