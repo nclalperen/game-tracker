@@ -11,6 +11,7 @@ import Icon from "@/ui/Icon";
 import { pickBest, reloadLibrary, STATUSES, useLibrary } from "@/ui/library/rows";
 import { inferStore, STORE_NAMES } from "@/ui/library/store";
 import { formatMoney, formatPaid } from "@/utils/currency";
+import { formatLength, formatPlayed } from "@/utils/hours";
 import RawgNotice from "./RawgNotice";
 import { About, Achievements, Media, News, Stores } from "./tabs";
 import type { GameDetailsData } from "./types";
@@ -108,7 +109,7 @@ function Progress({
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <h3 className="text-[1.0625rem] font-bold">
           {playedHours <= 0
-            ? `${formatHours(total)} to beat`
+            ? `${formatLength(total)} to beat`
             : left > 0
               ? `${formatHours(left)} left`
               : planDone
@@ -116,7 +117,7 @@ function Progress({
                 : "Past the usual length"}
         </h3>
         <p className="text-sm text-muted">
-          {playedHours > 0 ? `${formatHours(playedHours)} of ${formatHours(total)} played` : sourceText}
+          {playedHours > 0 ? `${formatPlayed(playedHours)} of ${formatLength(total)} played` : sourceText}
         </p>
       </div>
       <div className="progress !h-2 !rounded" aria-hidden="true">
@@ -144,8 +145,11 @@ function Facts({ data, entry, onEdit }: { data: GameDetailsData; entry: LibraryI
   const price = entry?.price ?? null;
   const currency = entry?.currencyCode;
   const critic = data.criticSources.find((source) => source.value != null);
-  const perHour = price && currency ? pricePerHour(price, data.ttb.value ?? undefined) : null;
-  if (!critic && price == null) return null;
+  // A price without a currency says nothing here, so the Steam price stands in for it, as for a game without one.
+  const costs = price != null && currency ? { amount: price, currency } : data.steamPrice;
+  const perHour = costs && pricePerHour(costs.amount, data.ttb.value ?? undefined);
+  const hasPerHour = Boolean(data.ttb.value) && price !== 0;
+  if (!critic && price == null && !hasPerHour) return null;
   return (
     <dl className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-3">
       {critic ? <Fact label={critic.source}>{critic.value}</Fact> : null}
@@ -165,7 +169,9 @@ function Facts({ data, entry, onEdit }: { data: GameDetailsData; entry: LibraryI
           )}
         </Fact>
       ) : null}
-      {perHour != null ? <Fact label="Per hour">{formatMoney(perHour, currency)}</Fact> : null}
+      {hasPerHour ? (
+        <Fact label="Cost per hour">{costs && perHour != null ? formatMoney(perHour, costs.currency) : "—"}</Fact>
+      ) : null}
     </dl>
   );
 }
@@ -345,7 +351,11 @@ export default function GameDetails({
   if (!data) return <p role="status">Opening details…</p>;
 
   const { appid } = data.identity;
-  const steamPrice = data.steamPrice;
+  const { steamPrice } = data;
+  const steamPriceText =
+    steamPrice &&
+    formatMoney(steamPrice.amount, steamPrice.currency) +
+      (steamPrice.discountPercent ? `, ${steamPrice.discountPercent}% off` : "");
   // Playtime only shows that a game was played once, not that it is on this computer.
   const installed = Boolean(entry?.installed || entry?.installDir || entry?.installPath);
   // Only a game that is still to be finished is offered a plan. A saved one is always shown.
@@ -355,6 +365,8 @@ export default function GameDetails({
   return (
     <div className="flex flex-col gap-6">
       <Header data={data} entry={entry} />
+      {/* Explore is where one decides about buying, so the price stands at the top there. */}
+      {!onEdit && steamPriceText ? <p className="font-semibold">On Steam {steamPriceText}</p> : null}
 
       {appid || (onEdit && entry) ? (
         <div className="flex flex-wrap gap-2">
@@ -449,9 +461,7 @@ export default function GameDetails({
         lines={[
           [
             "Price now",
-            steamPrice &&
-              formatMoney(steamPrice.amount, steamPrice.currency) +
-                (steamPrice.discountPercent ? `, ${steamPrice.discountPercent}% off` : ""),
+            steamPriceText,
           ],
           ["Last played", formatDay(data.steamRecent?.lastPlayedAtISO ?? data.steamOwned?.lastPlayedAtISO)],
           ["Playing right now", data.steamCurrentPlayers?.toLocaleString()],

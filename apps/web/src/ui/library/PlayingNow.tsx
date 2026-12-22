@@ -1,4 +1,5 @@
 import { formatHours } from "@tracker/core";
+import { formatPlayed } from "@/utils/hours";
 import GameCover from "@/components/GameCover";
 import { ProgressBar } from "./GameCard";
 import { hoursLeft, type GameGroup } from "./rows";
@@ -30,7 +31,7 @@ export default function PlayingNow({ groups, onOpen }: { groups: GameGroup[]; on
                   <span className="truncate text-[0.9375rem] font-semibold">{identity?.title ?? "Untitled game"}</span>
                   <ProgressBar entry={best} />
                   <span className="text-[0.8125rem] text-muted">
-                    {left != null ? `${formatHours(left)} left` : `${formatHours(best.playedMinutes / 60)} played`}
+                    {left != null ? `${formatHours(left)} left` : `${formatPlayed(best.playedMinutes / 60)} played`}
                   </span>
                 </span>
               </button>

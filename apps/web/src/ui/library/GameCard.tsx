@@ -3,6 +3,7 @@ import clsx from "clsx";
 import { formatHours } from "@tracker/core";
 import GameCover from "@/components/GameCover";
 import Icon from "@/ui/Icon";
+import { formatLength, formatPlayed } from "@/utils/hours";
 import { prefetchGameDetails } from "./detailsModule";
 import { criticScores, hoursLeft, hoursToBeat, type GameGroup, type Row } from "./rows";
 
@@ -16,8 +17,8 @@ function describe(entry: Row, playingNow: boolean): string {
   if (playingNow) return "Playing now";
   if (entry.status === "Beaten" || entry.status === "Abandoned" || entry.status === "Wishlist") return entry.status;
   const left = hoursLeft(entry);
-  if (left != null) return `${formatHours(left)} ${entry.playedMinutes ? "left" : "to beat"}`;
-  return entry.playedMinutes ? `${formatHours(entry.playedMinutes / 60)} played` : entry.status;
+  if (left != null) return entry.playedMinutes ? `${formatHours(left)} left` : `${formatLength(left)} to beat`;
+  return entry.playedMinutes ? `${formatPlayed(entry.playedMinutes / 60)} played` : entry.status;
 }
 
 /** How much of a game is behind you. The hours next to it say the same in words. */

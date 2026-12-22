@@ -74,7 +74,7 @@ const asked = (page: Page) => page.evaluate(() => (window as unknown as Fake).as
 const dialog = (page: Page) => page.getByRole("dialog");
 const button = (page: Page, name: string) => dialog(page).getByRole("button", { name, exact: true });
 const step = (page: Page, name: string) => page.getByRole("group", { name, exact: true });
-const openWindow = (page: Page) => page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+const openWindow = (page: Page) => page.getByRole("button", { name: /^(Choose a file|Import)$/ }).click();
 const fetchSteam = (page: Page) => page.getByTitle("Fetch owned games from Steam").click();
 
 async function reviewFile(page: Page, lines: string[]) {

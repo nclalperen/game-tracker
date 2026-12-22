@@ -80,14 +80,16 @@ const press = (page: Page, title: string) => {
 async function expectDetails(page: Page, title: string, price: string | null, discount: string | null, perHour: string) {
   await press(page, title);
   const main = page.getByRole("main");
-  await expect(main.getByText("Library snapshot")).toBeVisible();
+  const heading = main.getByRole("heading", { level: 2, name: `Zzyx ${title}`, exact: true });
+  await expect(heading).toBeVisible();
+  const off = discount ? `, ${discount.slice(1)} off` : "";
   const fact = (label: string) => main.locator("dl > div").filter({ hasText: label }).locator("dd");
-  await expect(fact("Steam price now")).toHaveText(price ? [price] : []);
+  await expect(fact("Price now")).toHaveText(price ? [`${price}${off}`] : []);
   // Only the details in Explore have the line with the discount.
-  await expect(main.getByText(/^On Steam /)).toHaveText(price && inExplore(page) ? [`On Steam ${price}${discount ?? ""}`] : []);
+  await expect(main.getByText(/^On Steam /)).toHaveText(price && inExplore(page) ? [`On Steam ${price}${off}`] : []);
   await expect(fact("Cost per hour")).toHaveText(perHour);
   await press(page, title);
-  await expect(main.getByText("Library snapshot")).toHaveCount(0);
+  await expect(heading).toHaveCount(0);
 }
 
 for (const version of ["browser version", "desktop app without an answer from Steam"]) {
@@ -195,7 +197,7 @@ test("open details follow the saved price", async ({ page }) => {
   await start(page, { identities: [identity(1, "Open")], library: [owned(1)], steamPrices: [{ appid: 1, ...amounts(2000, 2000, 1) }] });
   await page.reload();
   await press(page, "Open");
-  const now = card(page, "Open").locator("dl > div").filter({ hasText: "Steam price now" });
+  const now = page.getByRole("complementary", { name: "Zzyx Open details" }).locator("dl > div").filter({ hasText: "Price now" });
   await expect(now).toContainText("$20");
   await page.evaluate(async (row) => {
     const { db, notifyWishlistChanged } = await import(/* @vite-ignore */ "/src/db.ts" as string);
@@ -215,10 +217,11 @@ test("a leftover price of a deleted game shows nowhere, also after Wishlist in E
   });
   await page.reload();
   await expectDetails(page, "Gone", "$5", "-75%", "$0.50");
-  page.on("dialog", (dialog) => void dialog.accept());
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByRole("button", { name: "Edit Zzyx Gone" }).click();
   await page.getByRole("button", { name: "Delete game" }).click();
-  await expect(card(page, "Gone")).toHaveCount(0);
+  await page.getByRole("dialog", { name: "Delete Zzyx Gone?" }).getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("button", { name: "Zzyx Gone" })).toHaveCount(0);
 
   await page.goto("/deals");
   await expect(page.getByText(/No deals yet/)).toBeVisible();

@@ -256,11 +256,13 @@ test("Eurozone asks Steam for a euro country everywhere", async ({ page }) => {
   await page.goto("/");
   const card = page.getByRole("article").filter({ hasText: "Zzyx 1" });
   await card.getByRole("button", { name: "Zzyx 1", exact: true }).click();
-  await expect(card.locator("dl > div").filter({ hasText: "Steam price now" }).locator("dd")).toHaveText("€12.34");
+  const details = page.getByRole("complementary", { name: "Zzyx 1 details" });
+  await expect(details.locator("dl > div").filter({ hasText: "Price now" }).locator("dd")).toHaveText("€12.34");
   expect(new Set(await asked(page))).toEqual(new Set(["steam_get_price fr"]));
 
   await page.reload();
-  await page.getByRole("button", { name: "Import games" }).click();
+  await page.getByRole("button", { name: "Close details" }).click();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByRole("button", { name: "Sync wishlist" }).click();
   await expect(page.getByText("Synced 1 items")).toBeVisible();
   expect(await asked(page)).toEqual(["steam_get_wishlist fr"]);
