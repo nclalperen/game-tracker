@@ -164,7 +164,7 @@ class EnrichmentRunner {
     row.currencyCode = normalizedCurrency;
     try {
       await db.library.update(row.id, {
-        priceTRY: normalizedPrice,
+        price: normalizedPrice,
         currencyCode: normalizedCurrency,
       } as any);
     } catch (_err) {

@@ -1,5 +1,6 @@
 import Dexie, { Table } from "dexie";
 import type { Account, Identity, LibraryItem, Member } from "@tracker/core";
+import { mirroredPriceChanges, withBothPriceNames } from "@/utils/price";
 
 /**
  * Dexie database for the game tracker.
@@ -10,6 +11,8 @@ import type { Account, Identity, LibraryItem, Member } from "@tracker/core";
  *  - v3: temporary `ttbSource` column on library rows
  *  - v4: move `ttbSource` onto identities
  *  - v5: add `currencyCode` to library rows
+ *  - v15: move RAWG explore pages to `rawgLists`; add wishlists, plans and AI history
+ *  - v16: add `price` to library rows, copied from `priceTRY`; add `apiKeys`
  */
 export type RawgStoreInfo = {
   id: number;
@@ -338,6 +341,12 @@ function isIsoStale(iso: string | null | undefined, ttlMs: number): boolean {
   return age == null || age > ttlMs;
 }
 
+/** Keys a browser user typed in. The desktop app uses the system's own store. */
+export type ApiKeyRow = { name: string; value: string };
+
+/** Tables that belong to this device: never exported, and left alone by a restore. */
+export const DEVICE_ONLY_TABLES: readonly string[] = ["apiKeys"];
+
 class GTDb extends Dexie {
   identities!: Table<Identity, string>;
   accounts!: Table<Account, string>;
@@ -361,6 +370,7 @@ class GTDb extends Dexie {
   allyLogs!: Table<AllyLogRow, number>;
   allyTranscripts!: Table<AllyTranscript, number>;
   plans!: Table<PlanRow, number>;
+  apiKeys!: Table<ApiKeyRow, string>;
 
   constructor() {
     super("game-tracker");
@@ -694,6 +704,20 @@ class GTDb extends Dexie {
         }
       });
 
+    // ---------- v16: currency-neutral prices, and a table for API keys ----------
+    this.version(16)
+      .stores({ apiKeys: "name" })
+      .upgrade(async (tx) => {
+        // Amounts and currencies stay as they are. A row that never recorded a
+        // currency still has none afterwards, because it can't be worked out.
+        await tx
+          .table("library")
+          .toCollection()
+          .modify((row: LibraryItem) => {
+            Object.assign(row, withBothPriceNames(row));
+          });
+      });
+
     this.identities = this.table("identities");
     this.accounts = this.table("accounts");
     this.members = this.table("members");
@@ -716,6 +740,12 @@ class GTDb extends Dexie {
     this.allyLogs = this.table("allyLogs");
     this.allyTranscripts = this.table("allyTranscripts");
     this.plans = this.table("plans");
+    this.apiKeys = this.table("apiKeys");
+
+    this.library.hook("creating", (_id, row) => {
+      Object.assign(row, withBothPriceNames(row));
+    });
+    this.library.hook("updating", (changes) => mirroredPriceChanges(changes));
   }
 }
 
@@ -1591,6 +1621,31 @@ export async function updatePlan(id: number, steps: PlanStep[]): Promise<void> {
     updatedAtISO,
     doneCount: computeDoneCount(normalizedSteps),
   });
+}
+
+const PRICE_CURRENCY_KEY = "prices.currency";
+
+/** The currency the user chose for new prices, or null if they haven't chosen. */
+export async function getPriceCurrency(): Promise<string | null> {
+  return (await getSetting<string>(PRICE_CURRENCY_KEY)) || null;
+}
+
+export async function setPriceCurrency(code: string | null): Promise<void> {
+  if (code) await setSetting(PRICE_CURRENCY_KEY, code);
+  else await deleteSetting(PRICE_CURRENCY_KEY);
+}
+
+function hasPriceWithoutCurrency(row: LibraryItem): boolean {
+  return row.price != null && !row.currencyCode;
+}
+
+export async function countPricesWithoutCurrency(): Promise<number> {
+  return db.library.filter(hasPriceWithoutCurrency).count();
+}
+
+/** Label prices that have no currency. Amounts and existing currencies stay as they are. */
+export async function setMissingCurrencies(code: string): Promise<number> {
+  return db.library.filter(hasPriceWithoutCurrency).modify({ currencyCode: code });
 }
 
 const REONBOARDING_SNOOZE_KEY = "ui.reonboardingSnooze";
