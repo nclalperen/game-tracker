@@ -10,11 +10,23 @@ export type PlannerResult = {
   totalMinutes: number;
 };
 
-const DEFAULT_SESSION_MINUTES = 60;
-const MIN_STEPS = 3;
-const MAX_STEPS = 5;
+export type PlannerOptions = {
+  /** Start of the plan, in epoch milliseconds. Defaults to the current time. */
+  now?: number;
+  /** How many sittings to suggest per week. Defaults to one every second day. */
+  sessionsPerWeek?: number;
+};
+
+export const DEFAULT_SITTING_MINUTES = 60;
+export const MIN_SITTING_MINUTES = 20;
+export const MAX_SITTING_MINUTES = 180;
+/** Plans saved by older versions can hold sittings longer than this; new ones never do. */
+export const MARATHON_MINUTES = 210;
+
 const MINUTES_PER_HOUR = 60;
-const DATE_SPACING_MS = 2 * 24 * 60 * 60 * 1000;
+const DEFAULT_DAYS_BETWEEN = 2;
+/** Guard against bad length data; 1,000 sittings is already years of play. */
+const MAX_STEPS = 1000;
 
 export function modalSessionMinutes(sessions: PlannerSession[]): number {
   if (!Array.isArray(sessions) || sessions.length === 0) {
@@ -43,55 +55,61 @@ export function modalSessionMinutes(sessions: PlannerSession[]): number {
   return Math.round((durations[mid - 1] + durations[mid]) / 2);
 }
 
-function clampSessionCount(totalMinutes: number, modalMinutes: number): number {
-  if (totalMinutes <= 0) {
-    return 0;
+/**
+ * Turns a person's usual session into a length worth planning around: an hour
+ * when nothing is recorded, and never a stub or a marathon.
+ */
+export function sittingMinutes(modalMinutes?: number | null): number {
+  if (modalMinutes == null || !Number.isFinite(modalMinutes) || modalMinutes <= 0) {
+    return DEFAULT_SITTING_MINUTES;
   }
-
-  const baseline = modalMinutes > 0 ? modalMinutes : DEFAULT_SESSION_MINUTES;
-  let count = Math.round(totalMinutes / baseline);
-
-  if (count < 1) count = 1;
-  if (count < MIN_STEPS && totalMinutes >= baseline) count = MIN_STEPS;
-  if (count > MAX_STEPS) count = MAX_STEPS;
-
-  return count;
+  return Math.min(MAX_SITTING_MINUTES, Math.max(MIN_SITTING_MINUTES, Math.round(modalMinutes)));
 }
 
-export function planSessions(remainingHours: number, modalMinutes: number): PlannerResult {
+/** Splits the time left into sittings of one length; only the last one can be shorter. */
+export function splitIntoSittings(totalMinutes: number, sitting: number): number[] {
+  if (!(totalMinutes > 0) || !(sitting > 0)) return [];
+  const full = Math.floor(totalMinutes / sitting);
+  if (full === 0) return [totalMinutes];
+
+  const sittings = new Array<number>(Math.min(full, MAX_STEPS)).fill(sitting);
+  if (full >= MAX_STEPS) return sittings;
+
+  const leftover = totalMinutes - full * sitting;
+  if (leftover > 0) sittings.push(leftover);
+  return sittings;
+}
+
+function suggestedDate(start: number, index: number, daysBetween: number): string {
+  // Step by calendar day so the local time of day survives clock changes.
+  const date = new Date(start);
+  date.setDate(date.getDate() + Math.round(index * daysBetween));
+  return date.toISOString();
+}
+
+/**
+ * Plans the rest of a game in sittings of the person's usual length. Long games
+ * get more sittings, not longer ones.
+ */
+export function planSessions(
+  remainingHours: number,
+  modalMinutes: number,
+  options: PlannerOptions = {},
+): PlannerResult {
   if (!Number.isFinite(remainingHours) || remainingHours <= 0) {
     return { steps: [], totalMinutes: 0 };
   }
 
   const totalMinutes = Math.max(Math.round(remainingHours * MINUTES_PER_HOUR), 1);
-  const count = clampSessionCount(totalMinutes, modalMinutes);
+  const start = options.now ?? Date.now();
+  const perWeek = options.sessionsPerWeek;
+  const daysBetween =
+    perWeek != null && Number.isFinite(perWeek) && perWeek > 0 ? 7 / perWeek : DEFAULT_DAYS_BETWEEN;
 
-  if (count === 0) {
-    return { steps: [], totalMinutes };
-  }
-
-  const base = Math.floor(totalMinutes / count);
-  let remainder = totalMinutes - base * count;
-  const start = Date.now();
-
-  const steps: PlannerStep[] = [];
-  for (let index = 0; index < count; index += 1) {
-    let minutes = base;
-    if (remainder > 0) {
-      minutes += 1;
-      remainder -= 1;
-    }
-    steps.push({
-      minutes,
-      dateSuggestion: new Date(start + index * DATE_SPACING_MS).toISOString(),
-    });
-  }
-
-  const totalAllocated = steps.reduce((sum, step) => sum + step.minutes, 0);
-  if (totalAllocated !== totalMinutes && steps.length > 0) {
-    const diff = totalMinutes - totalAllocated;
-    steps[steps.length - 1].minutes += diff;
-  }
+  const steps = splitIntoSittings(totalMinutes, sittingMinutes(modalMinutes)).map((minutes, index) => ({
+    minutes,
+    dateSuggestion: suggestedDate(start, index, daysBetween),
+  }));
 
   return { steps, totalMinutes };
 }

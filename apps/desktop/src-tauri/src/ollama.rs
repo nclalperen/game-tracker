@@ -196,34 +196,8 @@ fn describe_game(game: &Value, item: &Value, prices: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
   use super::*;
-  use std::{io::{Read, Write}, net::TcpListener, sync::mpsc, thread};
+  use crate::test_server::serve;
   use tauri::async_runtime::block_on;
-
-  /// A stand-in for Ollama that gives the listed answers in turn and reports the requests.
-  fn fake_ollama(answers: Vec<(&'static str, Value)>) -> (String, mpsc::Receiver<(String, Value)>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let (seen, requests) = mpsc::channel();
-    thread::spawn(move || {
-      for (status, answer) in answers {
-        let (mut stream, _) = listener.accept().unwrap();
-        let (mut raw, mut chunk) = (Vec::new(), [0u8; 4096]);
-        let (head, body) = loop {
-          let n = stream.read(&mut chunk).unwrap();
-          raw.extend_from_slice(&chunk[..n]);
-          let text = String::from_utf8_lossy(&raw).into_owned();
-          let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
-          let length = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
-          if body.len() >= length { break (head.to_string(), body.to_string()) }
-        };
-        let path = head.split(' ').nth(1).unwrap_or_default().to_string();
-        let answer = answer.to_string();
-        write!(stream, "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}", answer.len()).unwrap();
-        let _ = seen.send((path, serde_json::from_str(&body).unwrap_or_default()));
-      }
-    });
-    (base, requests)
-  }
 
   fn tags() -> Value {
     json!({ "models": [
@@ -250,7 +224,7 @@ mod tests {
     assert_eq!(pick_model(&models).as_deref(), Some("llama3.1:8b"));
     assert_eq!(pick_model(&models[..1]).as_deref(), Some("gemma3:4b"));
 
-    let (base, _) = fake_ollama(vec![("200 OK", json!({ "models": [] }))]);
+    let (base, _) = serve(vec![("200 OK", json!({ "models": [] }))]);
     let error = serde_json::to_value(block_on(chat(&base, "hi", None)).unwrap_err()).unwrap();
     assert_eq!(error["code"], "ollama_no_model");
   }
@@ -258,15 +232,16 @@ mod tests {
   #[test]
   fn sends_suggestions_as_separate_turns_and_asks_for_json() {
     let answer = json!({ "message": { "role": "assistant", "content": " {\"results\":[]} \n" } });
-    let (base, requests) = fake_ollama(vec![("200 OK", tags()), ("200 OK", answer)]);
+    let (base, requests) = serve(vec![("200 OK", tags()), ("200 OK", answer)]);
     let request = json!({
       "system": "Return JSON", "fewshot": [{ "user": "example", "model": "{}" }],
       "query": "What next?", "candidates": [{ "id": "id-1", "title": "Hades" }],
     });
     assert_eq!(block_on(chat(&base, &request.to_string(), None)), Ok("{\"results\":[]}".into()));
 
-    assert_eq!(requests.recv().unwrap().0, "/api/tags");
-    let (path, body) = requests.recv().unwrap();
+    assert_eq!(requests.recv().unwrap().path(), "/api/tags");
+    let request = requests.recv().unwrap();
+    let (path, body) = (request.path(), &request.body);
     assert_eq!(path, "/api/chat");
     assert_eq!((&body["model"], &body["stream"], &body["format"]), (&json!("llama3.1:8b"), &json!(false), &json!("json")));
     let roles: Vec<_> = body["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
@@ -287,7 +262,7 @@ mod tests {
   #[test]
   fn passes_on_what_ollama_complains_about() {
     let refusal = json!({ "error": "model requires more system memory" });
-    let (base, _) = fake_ollama(vec![("200 OK", tags()), ("500 Internal Server Error", refusal)]);
+    let (base, _) = serve(vec![("200 OK", tags()), ("500 Internal Server Error", refusal)]);
     assert_eq!(
       block_on(chat(&base, "hi", None)),
       Err(CommandError::Text("Ollama: model requires more system memory".into()))
