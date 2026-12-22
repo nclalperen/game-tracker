@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import clsx from "clsx";
-import { listTrending, listUpcoming, listNewReleases } from "@/apis/rawg";
+import { listTrending, listUpcoming, listNewReleases, RefusedRawgKeyError } from "@/apis/rawg";
 import {
   db,
   type RawgListItem,
@@ -23,7 +23,7 @@ type TabKey = "trending" | "upcoming" | "new";
 type ExploreState =
   | { status: "loading"; items: RawgListItem[] }
   | { status: "ready"; items: RawgListItem[]; fetchedAt: string }
-  | { status: "error"; items: RawgListItem[]; message: string; needsKey: boolean };
+  | { status: "error"; items: RawgListItem[]; message: string; needsKey: boolean; keyRefused: boolean };
 
 type SuggestedTabConfig = {
   label: string;
@@ -173,6 +173,7 @@ export default function ExplorePage(): JSX.Element {
             items: prev.items,
             message: error?.message ?? "Failed to load RAWG list.",
             needsKey: isMissingKeyError(error, "rawg"),
+            keyRefused: error instanceof RefusedRawgKeyError,
           }));
         }
       }
@@ -315,9 +316,10 @@ export default function ExplorePage(): JSX.Element {
         </div>
       ) : null}
 
-      {state.status === "error" && state.needsKey ? (
+      {state.status === "error" && (state.needsKey || state.keyRefused) ? (
         <KeyPrompt
           provider="rawg"
+          refused={state.keyRefused}
           description="Explore shows games from RAWG, which needs a free key."
           onSaved={() => setAttempt((count) => count + 1)}
         />

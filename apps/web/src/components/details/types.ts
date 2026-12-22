@@ -1,7 +1,7 @@
 import type { Identity, LibraryItem } from "@tracker/core";
 import type { RawgGameCache, RawgMovie, RawgScreenshot, RawgStoreInfo, SteamNewsItem } from "@/db";
 
-export type RawgStatus = "loading" | "ready" | "not-found" | "needs-key" | "off" | "failed";
+export type RawgStatus = "loading" | "ready" | "not-found" | "needs-key" | "key-refused" | "off" | "failed";
 
 export type SteamPriceSummary = {
   amount: number;

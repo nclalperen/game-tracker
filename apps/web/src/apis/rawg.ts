@@ -7,6 +7,14 @@ const LIST_TTL_MS = 60 * 60 * 1000; // 1 hour
 const SUGGESTED_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const REQUEST_INTERVAL_MS = 1000; // 1 req / sec
 
+/** RAWG turned the saved key away, for example one an older version saved without checking it. */
+export class RefusedRawgKeyError extends Error {
+  constructor() {
+    super("RAWG didn't accept your key. Check it in Settings, under Keys and data.");
+    this.name = "RefusedRawgKeyError";
+  }
+}
+
 type CacheEntry<T> = { value: T; expires: number };
 
 type Bucket = "search" | "detail" | "screenshots" | "movies" | "list" | "suggested";
@@ -72,10 +80,15 @@ async function fetchJson<T>(
   searchParams.set("key", apiKey);
   const url = `${BASE_URL}${path}?${searchParams.toString()}`;
   await applyRateLimit();
-  const resp = await fetch(url, { cache: "no-store" });
-  if (resp.status === 401) {
-    throw new Error("RAWG didn't accept your key. Check it in Settings, under Keys and data.");
+  let resp: Response;
+  try {
+    resp = await fetch(url, { cache: "no-store" });
+  } catch (error) {
+    // The page can't read a refusal, so ask about the key itself before blaming the connection.
+    if ((await checkRawgKey(apiKey)) === "rejected") throw new RefusedRawgKeyError();
+    throw error;
   }
+  if (resp.status === 401) throw new RefusedRawgKeyError();
   if (!resp.ok) {
     throw new Error(`RAWG request failed (${resp.status})`);
   }

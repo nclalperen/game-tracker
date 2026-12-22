@@ -10,7 +10,7 @@ import {
   type RawgMovie,
   type RawgScreenshot,
 } from "@/db";
-import { getGame, getMovies, getScreenshots, searchByTitle } from "@/apis/rawg";
+import { getGame, getMovies, getScreenshots, RefusedRawgKeyError, searchByTitle } from "@/apis/rawg";
 import { isMissingKeyError } from "@/state/apiKeys";
 import type { RawgStatus } from "./types";
 
@@ -100,6 +100,7 @@ export async function loadRawg(identity: Identity, opts: { media: boolean }): Pr
     if (opts.media) rawg = await ensureMedia(rawg);
     return { rawg, status: "ready" };
   } catch (error) {
+    if (error instanceof RefusedRawgKeyError) return { rawg, status: "key-refused" };
     return { rawg, status: isMissingKeyError(error, "rawg") ? "needs-key" : "failed" };
   }
 }

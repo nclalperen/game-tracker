@@ -136,6 +136,58 @@ test("a key RAWG refuses is not saved in the game details", async ({ page }) => 
   await expectRefused(page, form);
 });
 
+/** Older versions saved a key without checking it. */
+async function saveOldWrongKey(page: Page) {
+  await page.evaluate(async (value) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.apiKeys.put({ name: "rawg", value });
+  }, WRONG_KEY);
+}
+
+test("Explore names a wrong key saved earlier, and shows the games once it is replaced", async ({ page }) => {
+  await mockRawg(page);
+  await page.goto("/settings#keys");
+  await saveOldWrongKey(page);
+  await page.goto("/explore");
+  const form = page.getByRole("region", { name: "Replace the RAWG key" });
+  await expect(form.getByRole("alert")).toHaveText("RAWG didn't accept the saved key. Add a new one.");
+  await expect(page.getByText("Failed to fetch")).toHaveCount(0);
+  await form.getByLabel("RAWG key", { exact: true }).fill(GOOD_KEY);
+  await form.getByRole("button", { name: "Save and test" }).click();
+  await expect(page.getByText("Found Game").first()).toBeVisible();
+  await expect(form).toHaveCount(0);
+});
+
+for (const cached of [false, true]) {
+  test(`game details name a wrong key saved earlier${cached ? ", beside old saved data" : ""}`, async ({ page }) => {
+    await mockRawg(page);
+    await page.goto("/");
+    await page.getByRole("button", { name: "Look around with sample games" }).click();
+    await saveOldWrongKey(page);
+    if (cached) {
+      await page.evaluate(async () => {
+        const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+        const updatedAtISO = "2025-01-01T00:00:00.000Z";
+        await db.rawgGames.put({ id: 1, slug: "hades", title: "Hades", titleKey: "hades", genres: [], stores: [], updatedAtISO });
+      });
+    }
+    await page.getByRole("button", { name: "Hades", exact: true }).click();
+    const form = page.getByRole("region", { name: "Replace the RAWG key" });
+    await expect(form.getByRole("alert")).toHaveText("RAWG didn't accept the saved key. Add a new one.");
+    await expect(form.getByLabel("RAWG key", { exact: true })).toBeVisible();
+    await expect(page.getByText("RAWG did not answer")).toHaveCount(0);
+  });
+}
+
+test("a RAWG failure that isn't about the saved key doesn't blame the key", async ({ page }) => {
+  await page.route("https://api.rawg.io/**", (route) => route.abort("internetdisconnected"));
+  await page.goto("/settings#keys");
+  await saveOldWrongKey(page);
+  await page.goto("/explore");
+  await expect(page.getByText("Failed to fetch")).toBeVisible();
+  await expect(page.getByLabel("RAWG key", { exact: true })).toHaveCount(0);
+});
+
 test("on desktop, a key RAWG refuses never reaches the Credential Manager", async ({ page }) => {
   await mockRawg(page);
   await mockDesktop(page);
