@@ -102,7 +102,7 @@ export default function KeysCard() {
       title="Keys"
       description={
         isTauri
-          ? "Kept in your computer's credential store. Never added to backups or diagnostics files."
+          ? "Kept in the Windows Credential Manager. Never added to backups or diagnostics files."
           : "This browser stores a saved key as plain text. Keys are never added to backups."
       }
     >

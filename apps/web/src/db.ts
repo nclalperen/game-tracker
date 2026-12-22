@@ -1522,18 +1522,7 @@ export async function clearTranscripts(): Promise<void> {
   await db.allyTranscripts.clear();
 }
 
-const SESSIONS_EXE_MAP_KEY = "sessions.exeMap";
 const SESSIONS_ENABLED_KEY = "sessions.enabled";
-
-export async function getSessionsExeMap(): Promise<Record<string, string | null> | null> {
-  const value = await getSetting<Record<string, string | null> | null>(SESSIONS_EXE_MAP_KEY);
-  if (!value || typeof value !== "object") return null;
-  return value;
-}
-
-export async function setSessionsExeMap(map: Record<string, string | null>): Promise<void> {
-  await setSetting(SESSIONS_EXE_MAP_KEY, map);
-}
 
 export async function getSessionsEnabledSetting(): Promise<boolean | null> {
   const value = await getSetting<boolean | null>(SESSIONS_ENABLED_KEY);
@@ -1591,14 +1580,6 @@ export async function updatePlan(id: number, steps: PlanStep[]): Promise<void> {
     steps: normalizedSteps,
     updatedAtISO,
     doneCount: computeDoneCount(normalizedSteps),
-  });
-}
-
-/** Forget what was played and when, and which program belongs to which game. */
-export async function clearSessionHistory(): Promise<void> {
-  await db.transaction("rw", db.sessions, db.settings, async () => {
-    await db.sessions.clear();
-    await setSessionsExeMap({});
   });
 }
 

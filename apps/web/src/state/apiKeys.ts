@@ -1,12 +1,19 @@
 import { useEffect, useState } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { db } from "@/db";
 import { isTauri } from "@/desktop/bridge";
+import {
+  secretsClear,
+  secretsRead,
+  secretsSet,
+  secretsStatus,
+  type SecretName,
+  type SecretStatus,
+} from "@/desktop/secretsBridge";
 
 /**
  * API keys the user enters in the app.
  *
- * Desktop: the native side keeps them in the system's credential store. This
+ * Desktop: the native side keeps them in the Windows Credential Manager. This
  * page can set or remove any key, but can only read RAWG's, because RAWG is the
  * one service it calls itself.
  *
@@ -14,14 +21,11 @@ import { isTauri } from "@/desktop/bridge";
  * sessionStorage if the user wants it forgotten when the tab closes. Anything
  * able to run script on this origin, or read the browser profile, can read it.
  */
-export type KeyName = "rawg" | "steam" | "opencritic";
+export type KeyName = SecretName;
 
-export type KeyStatus = {
-  set: boolean;
-  /** The last four characters, to tell keys apart. */
-  hint: string | null;
+export type KeyStatus = Omit<SecretStatus, "source"> & {
   /** Where the key comes from. "build" means it was compiled into this copy. */
-  source: "store" | "env" | "build" | null;
+  source: SecretStatus["source"] | "build";
 };
 
 export type KeyStatuses = Record<KeyName, KeyStatus>;
@@ -45,7 +49,7 @@ export class MissingKeyError extends Error {
   }
 }
 
-/** True for our own error and for the `{ code, provider }` the native side sends. */
+/** True for our own error and for the `DesktopError` a native command fails with. */
 export function isMissingKeyError(error: unknown, provider?: KeyName): boolean {
   if (typeof error !== "object" || error === null) return false;
   const { code, provider: failed } = error as { code?: unknown; provider?: unknown };
@@ -57,7 +61,7 @@ export function canStoreKey(name: KeyName): boolean {
 }
 
 function hintFor(value: string): string | null {
-  return value.length >= 12 ? value.slice(-4) : null;
+  return value.length >= 16 ? value.slice(-4) : null;
 }
 
 async function readBrowserKey(): Promise<string | null> {
@@ -67,7 +71,7 @@ async function readBrowserKey(): Promise<string | null> {
 export async function getKeyStatuses(): Promise<KeyStatuses> {
   const statuses: KeyStatuses = { rawg: NOT_SET, steam: NOT_SET, opencritic: NOT_SET };
   if (isTauri) {
-    Object.assign(statuses, await invoke<Partial<KeyStatuses>>("secrets_status"));
+    Object.assign(statuses, await secretsStatus());
   } else {
     const key = await readBrowserKey();
     if (key) statuses.rawg = { set: true, hint: hintFor(key), source: "store" };
@@ -78,15 +82,18 @@ export async function getKeyStatuses(): Promise<KeyStatuses> {
   return statuses;
 }
 
+async function readDesktopKey(): Promise<string | null> {
+  try {
+    return await secretsRead("rawg");
+  } catch (error) {
+    if (isMissingKeyError(error)) return null;
+    throw error;
+  }
+}
+
 /** The key for RAWG requests. One the user saved wins over one built into the app. */
 export async function getRawgKey(): Promise<string | null> {
-  const saved = isTauri
-    ? await invoke<string | null>("secrets_read", { name: "rawg" }).catch((error) => {
-        console.warn("Could not read the saved RAWG key", error);
-        return null;
-      })
-    : await readBrowserKey();
-  return saved || BUILD_RAWG_KEY;
+  return (await (isTauri ? readDesktopKey() : readBrowserKey())) || BUILD_RAWG_KEY;
 }
 
 function notifyChanged() {
@@ -99,7 +106,7 @@ export async function saveKey(
   options: { forgetOnClose?: boolean } = {},
 ): Promise<void> {
   if (isTauri) {
-    await invoke("secrets_set", { name, value });
+    await secretsSet(name, value);
   } else {
     if (!canStoreKey(name)) throw new Error("This key can only be used in the desktop app.");
     sessionStorage.removeItem(SESSION_KEY);
@@ -112,7 +119,7 @@ export async function saveKey(
 
 export async function removeKey(name: KeyName): Promise<void> {
   if (isTauri) {
-    await invoke("secrets_clear", { name });
+    await secretsClear(name);
   } else {
     sessionStorage.removeItem(SESSION_KEY);
     await db.apiKeys.delete(name);

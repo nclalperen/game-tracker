@@ -1,52 +1,49 @@
 import { useEffect, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import {
-  clearSessionHistory,
   db,
   getRecentAllyLogs,
   getRecentDigests,
-  getSessionsEnabledSetting,
   getSetting,
   setSetting,
 } from "@/db";
 import { isTauri, packDiagnostics } from "@/desktop/bridge";
-import { setSessionsEnabled } from "@/desktop/sessionBridge";
+import {
+  deleteSessionHistory,
+  fetchSessionsEnabled,
+  sessionTrackingSupported,
+  setSessionsEnabled,
+} from "@/desktop/sessionBridge";
 import { getConsoleBufferSnapshot } from "@/utils/consoleBuffer";
 import { withoutUrlParameters } from "@/utils/redact";
 import { CheckRow, SettingRow, SettingsCard, StatusLine, useTask } from "./ui";
 
 function PlayTrackingCard() {
+  const [supported, setSupported] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [count, setCount] = useState(0);
   const { status, busy, run } = useTask();
 
   const refresh = async () => {
-    const [stored, sessions] = await Promise.all([getSessionsEnabledSetting(), db.sessions.count()]);
-    setEnabled(stored === true);
+    const [stored, sessions] = await Promise.all([fetchSessionsEnabled(), db.sessions.count()]);
+    setEnabled(stored);
     setCount(sessions);
   };
   useEffect(() => {
-    void (async () => {
-      // The desktop side starts with tracking on whatever was chosen, so apply the
-      // choice before showing it. Off unless the user has turned it on.
-      if (isTauri) await setSessionsEnabled((await getSessionsEnabledSetting()) === true);
-      await refresh();
-    })();
+    void refresh();
+    sessionTrackingSupported().then(setSupported, (error) => console.error("Could not check play tracking", error));
   }, []);
 
   const toggle = (next: boolean) =>
     run("Saving...", async () => {
       await setSessionsEnabled(next);
       await refresh();
-      if ((await getSessionsEnabledSetting()) !== next) {
-        throw new Error("Play tracking could not be changed. Restart the app and try again.");
-      }
       return next ? "Play tracking is on." : "Play tracking is off.";
     });
 
   const deleteHistory = () =>
     run("Deleting...", async () => {
-      await clearSessionHistory();
+      await deleteSessionHistory();
       await refresh();
       return "Your play history was deleted.";
     });
@@ -55,9 +52,11 @@ function PlayTrackingCard() {
     <SettingsCard title="Play tracking">
       <CheckRow
         label="Record when I play"
-        description="Notes which game is running, and for how long. Windows only. The history stays on this device."
+        description={`Notes which game from your library is running, and for how long. The history stays on this device.${
+          supported ? "" : " Works in the Windows app only."
+        }`}
         checked={enabled}
-        disabled={!isTauri || busy}
+        disabled={!supported || busy}
         onChange={toggle}
       />
       <SettingRow
