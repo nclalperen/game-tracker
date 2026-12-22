@@ -5,7 +5,7 @@ import GameCover from "@/components/GameCover";
 import { getCachedRawgDetail } from "@/data/rawgCache";
 import type { RawgGameCache } from "@/db";
 import { ErrorBoundary } from "@/ui/ErrorBoundary";
-import { formatMoney } from "@/utils/currency";
+import { formatMoney, formatPaid } from "@/utils/currency";
 import { prefetchGameDetails } from "./detailsModule";
 import { criticScores, hoursToBeat, type GameGroup, type Row } from "./rows";
 import { inferStore, STORE_NAMES } from "./store";
@@ -31,7 +31,7 @@ function describe(entry: Row, playingNow: boolean): string[] {
     playingNow ? "Playing now" : entry.status,
     played && `${played} played`,
     hours != null && `${hours} h to beat`,
-    price != null && (price === 0 ? "Free" : formatMoney(price, entry.currencyCode)),
+    price != null && formatPaid(price, entry.currencyCode),
     perHour != null && entry.currencyCode && `${formatMoney(perHour, entry.currencyCode)} per hour`,
     metacritic != null
       ? `Metacritic ${metacritic}`
@@ -92,14 +92,14 @@ function GameCard({ group, expanded, playingNow, onToggle, onEdit }: GameCardPro
 
   return (
     <article
-      className={clsx("card library-card relative", expanded && "ring-2 ring-emerald-600")}
+      className={clsx("card library-card relative", expanded && "library-card--open ring-2 ring-emerald-600")}
       onMouseEnter={schedulePrefetch}
       onMouseLeave={cancelPrefetch}
     >
       <div className="flex gap-4">
         <GameCover identity={identity} size="lg" className="flex-none" />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
-          <h2 className="text-base font-semibold leading-snug">
+          <h2 className="text-base font-semibold leading-snug [overflow-wrap:anywhere]">
             <button
               type="button"
               className="game-card__open text-left"

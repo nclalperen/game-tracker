@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import clsx from "clsx";
 import { pricePerHour } from "@tracker/core";
-import { formatMoney } from "@/utils/currency";
+import { formatMoney, formatPaid } from "@/utils/currency";
 import type { SortField, SortState } from "./filters";
 import { criticScores, hoursToBeat, type Row } from "./rows";
 
@@ -16,7 +16,7 @@ const COLUMNS: Column[] = [
     field: "price",
     label: "Price",
     numeric: true,
-    render: (row) => (row.price != null ? formatMoney(row.price, row.currencyCode) : null),
+    render: (row) => (row.price != null ? formatPaid(row.price, row.currencyCode) : null),
   },
   { field: "ttb", label: "Hours to beat", numeric: true, render: hoursToBeat },
   {
@@ -71,7 +71,7 @@ export default function LibraryTable({
       role="region"
       aria-label="Library table"
       tabIndex={0}
-      className="card !p-0 max-h-[75vh] overflow-auto"
+      className="card !p-0 max-h-[75vh] scroll-pr-20 overflow-auto"
     >
       <table className="w-full whitespace-nowrap text-sm" aria-rowcount={rows.length + 1}>
         <thead className="library-table__head sticky top-0 z-10">
@@ -94,7 +94,7 @@ export default function LibraryTable({
                 </th>
               );
             })}
-            <th scope="col" className="px-3 py-1">
+            <th scope="col" className="library-table__edit px-3 py-1">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
@@ -122,7 +122,7 @@ export default function LibraryTable({
                     </td>
                   ),
                 )}
-                <td className="px-3 py-1 text-right">
+                <td className="library-table__edit px-3 py-1 text-right">
                   <button
                     type="button"
                     className="btn-ghost !py-1"
