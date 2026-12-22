@@ -45,18 +45,28 @@ const LINK = /https?:\/\//i;
 
 /**
  * The lines of a plain list, or null for a table. A link in the first line shows that
- * the file has no headings. A list may also open with a line of its own, such as "My games".
+ * the file has no headings. A list may also open with lines of its own, such as "My games",
+ * so otherwise it counts whether at least half of the lines are a title and its link.
  */
 function readList(source: string): string[] | null {
   const lines = source.split(/\r\n|\r|\n/).map((line) => line.trim()).filter(Boolean);
   const [first = "", second = ""] = lines;
   if (!LINK.test(first)) {
     const isSingleCell = !/[,;\t"]/.test(first);
-    const isTitleWithLink = /^"?[^\s"].*[^\s,;"]\s*https?:\/\//i.test(second);
-    if (!isSingleCell || !isTitleWithLink) return null;
+    const startsTheList = isSingleCell && /^"?[^\s"].*[^\s,;"]\s*https?:\/\//i.test(second);
+    if (!startsTheList && lines.filter(isTitleWithLink).length * 2 < lines.length) return null;
     if (/^(games?|(game )?(titles?|names?))$/i.test(first)) lines.shift();
   }
   return lines.map(readListLine);
+}
+
+/**
+ * True for "Yes, Your Grace: https://...". A comma that sets the link apart, or one without
+ * a space behind it, may separate the cells of a table. The one in "40,000" does not.
+ */
+function isTitleWithLink(line: string): boolean {
+  const [, title] = /^(.*[^\s,;"])\s*https?:\/\/[^\s,;"]+"?$/i.exec(line) ?? [];
+  return title != null && !/\t|[,;]\S/.test(title.replace(/(\d),(?=\d{3}(?!\d))/g, "$1"));
 }
 
 /** Commas belong to the title, except one that only sets the link apart. */

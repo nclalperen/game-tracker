@@ -218,6 +218,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setFileName(file.name);
       setRawRows(rows);
       setIsList(list);
+      setLeftOut(new Set());
       setFieldMap(guessFieldMap(rows));
       setChosenCurrency(undefined);
       setUsualCurrency(await getPriceCurrency());
@@ -444,6 +445,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       }
       setOwnGames(await readOwnGames());
       setUseFileValues(false);
+      // The same file gives its rows in the same order, but with new ids.
+      const wasLeftOut = (index: number) => leftOut.has(preview?.library[index]?.id ?? "");
+      setLeftOut(new Set(bundle.library.filter((_, index) => wasLeftOut(index)).map((item) => item.id)));
       setPreview({
         ...bundle,
         merge: {
@@ -452,7 +456,6 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           statusUnknown: rowsWithoutStatus(rawRows, fieldMap, bundle.library),
         },
       });
-      setLeftOut(new Set());
       setStep("review");
       setError(null);
     } catch (err: any) {

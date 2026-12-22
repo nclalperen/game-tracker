@@ -59,6 +59,29 @@ test("a plain list names the lines without a link and takes the ticked ones alon
   expect((await dumpStores(page)).identities).toHaveLength(2);
 });
 
+test("a line stays unticked after going back, but not in another file", async ({ page }) => {
+  const lines = ["Hades: https://store.steampowered.com/app/1145360", "Wanted this year", "Limbo"];
+  await chooseFile(page, lines.join("\n"));
+  await page.getByRole("button", { name: "Continue" }).click();
+  await page.getByLabel("Wanted this year").uncheck();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel("Wanted this year")).not.toBeChecked();
+  await expect(page.getByLabel("Limbo")).toBeChecked();
+  await expect(page.getByText("2 identities and 2 library rows detected.")).toBeVisible();
+
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
+    name: "other.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from([lines[0], "Celeste", "Tunic"].join("\n")),
+  });
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel("Celeste")).toBeChecked();
+  await expect(page.getByText("3 identities and 3 library rows detected.")).toBeVisible();
+});
+
 test("a price keeps the currency written next to it", async ({ page }) => {
   await page.goto("/");
   await page.getByLabel("Currency for new prices").selectOption("TRY");
@@ -97,6 +120,8 @@ test("the exported game list gives the same library back", async ({ page, browse
       ["Half-Life", "Xbox", { status: "Abandoned", playtimeForeverMin: 59, ttbMedianMainH: 11.383, mcScore: 96 }],
       ["Celeste", "Android", { status: "Wishlist", price: 0, currencyCode: "USD", ttbMedianMainH: 8 }],
       ["Warhammer 40,000: Mechanicus", "PC", { status: "Backlog", price: 1.125, currencyCode: "KWD" }],
+      ["Same | One", "PC", { status: "Owned" }],
+      ["Same | Two", "PC", { status: "Beaten" }],
     ] as const;
     await db.identities.bulkAdd(
       games.map(([title, platform], index) => ({ id: `i${index}`, title, platform, ...(index === 5 ? { ttbMedianMainH: 24.5 } : {}) })),
@@ -104,7 +129,7 @@ test("the exported game list gives the same library back", async ({ page, browse
     await db.library.bulkAdd(games.map(([, , row], index) => ({ id: `l${index}`, identityId: `i${index}`, memberId: "everyone", ...row })));
   });
   const before = await readLibrary(page);
-  expect(before).toHaveLength(6);
+  expect(before).toHaveLength(8);
 
   await page.goto("/settings#keys");
   const download = page.waitForEvent("download");
