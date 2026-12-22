@@ -110,8 +110,11 @@ const splitMessage = (message: Message): { steam?: string; other?: string } =>
 
 const NOT_LOADED =
   'Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select source" to fetch them again.';
-/** Makes a box at least as high as the text in its `data-room`, so that this text moves nothing when it comes. */
-const ROOM = "grid before:invisible before:content-[attr(data-room)] before:[grid-area:1/1]";
+const INTRO =
+  "Import a CSV or JSON export of your library. The wizard will help map fields, review rows, and optionally enrich metadata in the background.";
+/** Makes a box at least as high as the texts in its `data-room` and `data-intro`, so that they move nothing when they come. */
+const ROOM =
+  "grid before:invisible before:content-[attr(data-room)] before:[grid-area:1/1] after:invisible after:content-[attr(data-intro)] after:[grid-area:1/1]";
 const RED_BOX = "rounded-md border border-red-300 bg-red-50 px-3 py-2";
 
 export default function ImportWizard({ open, onClose, onImported }: ImportWizardProps) {
@@ -711,6 +714,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
 
   const stepIndex = STEPS.indexOf(step);
   const { steam: steamError, other: otherError } = splitMessage(error);
+  const steamNews = steamNotLoaded || steamImporting;
+  /** The first step has its room from the start: the intro stands there until there is something to say. */
+  const room = { "data-room": NOT_LOADED, "data-intro": step === "source" ? INTRO : undefined };
 
   return (
     <Modal open={open} onClose={handleClose} title="Import Library">
@@ -726,14 +732,18 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         ))}
       </div>
 
-      {(steamNotLoaded || steamImporting) && (
-        <div role="status" data-room={NOT_LOADED} className={`mt-3 text-sm text-zinc-700 ${ROOM}`}>
+      {(steamNews || (step === "source" && !steamError)) && (
+        <div role="status" {...room} className={`mt-3 text-sm ${steamNews ? "text-zinc-700" : "text-zinc-600"} ${ROOM}`}>
           <p className="[grid-area:1/1]">
             {steamNotLoaded
               ? NOT_LOADED
-              : fileWaits
-                ? "Your file is read and waits for Steam's answer; it opens if Steam brings no games."
-                : otherError && "Your Steam library is still being fetched."}
+              : !steamImporting
+                ? INTRO
+                : fileWaits
+                  ? "Your file is read and waits for Steam's answer; it opens if Steam brings no games."
+                  : otherError
+                    ? "Your Steam library is still being fetched."
+                    : "Fetching your Steam library..."}
           </p>
         </div>
       )}
@@ -741,7 +751,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       {error && (
         <div role="alert" className="mt-3 space-y-3 text-sm text-red-700">
           {steamError && (
-            <div data-room={NOT_LOADED} className={ROOM}>
+            <div {...room} className={ROOM}>
               <div className={`flex items-center [grid-area:1/1] ${RED_BOX}`}>{steamError}</div>
             </div>
           )}{" "}
@@ -857,11 +867,6 @@ function SourceStep({
 }) {
   return (
     <div className="space-y-4">
-      <p className="text-sm text-zinc-600">
-        Import a CSV or JSON export of your library. The wizard will help map fields,
-        review rows, and optionally enrich metadata in the background.
-      </p>
-
       <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>

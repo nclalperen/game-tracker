@@ -565,3 +565,70 @@ for (const [width, height] of [
     });
   });
 }
+
+const INTRO = /^Import a CSV or JSON export of your library\./;
+const FETCHING = "Fetching your Steam library...";
+
+for (const [width, height] of [
+  [1280, 900],
+  [375, 667],
+]) {
+  test.describe(`at ${width} px, the plain Steam import moves nothing`, () => {
+    test.use({ viewport: { width, height } });
+
+    test("from the open window to Steam's error", async ({ page }) => {
+      await openWizard(page);
+      await expect(page.getByTitle("Fetch owned games from Steam")).toBeVisible();
+      await expect(page.getByText(INTRO)).toBeVisible();
+      const before = await places(page);
+      await spoilSteam(page, "fails");
+      await hold(page, "steam");
+      await fetchSteam(page);
+      await expect(button(page, "Fetching...")).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: FETCHING })).toBeVisible();
+      expect(await places(page)).toEqual(before);
+      await letGo(page, "steam");
+      await expect(page.getByRole("alert")).toHaveText(STEAM_ERRORS.fails);
+      await expect(page.getByText(FETCHING)).toHaveCount(0);
+      expect(await places(page)).toEqual(before);
+    });
+
+    for (const target of ["Sync wishlist", "Select a file"]) {
+      for (const wait of [30, 150]) {
+        test(`under a press on ${target} ${wait} ms after the click`, async ({ page }) => {
+          await openWizard(page);
+          await expect(page.getByTitle("Fetch owned games from Steam")).toBeVisible();
+          await hold(page, "steam");
+          const middle = async (what: Locator) => {
+            const box = (await what.boundingBox())!;
+            return [box.x + box.width / 2, box.y + box.height / 2] as const;
+          };
+          const steam = await middle(button(page, "Import from Steam"));
+          const aim = await middle(page.getByText(target, { exact: true }));
+          await page.evaluate(() => {
+            const pressed: (string | null | undefined)[] = [];
+            Object.assign(window, { pressed });
+            const note = (event: Event) => pressed.push((event.target as Element).closest("button, label")?.textContent);
+            document.addEventListener("mousedown", note, true);
+          });
+          await page.mouse.click(...steam);
+          await page.waitForTimeout(wait);
+          await page.mouse.click(...aim);
+          await expect(button(page, "Fetching...")).toBeVisible();
+          const pressed = await page.evaluate(() => (window as unknown as { pressed: string[] }).pressed);
+          expect(pressed).toEqual(["Import from Steam", expect.stringContaining(target)]);
+        });
+      }
+    }
+  });
+}
+
+test("the sentence about the fetch is gone in the review of the Steam games", async ({ page }) => {
+  await openWizard(page);
+  await hold(page, "steam");
+  await fetchSteam(page);
+  await expect(page.getByText(FETCHING)).toBeVisible();
+  await letGo(page, "steam");
+  await importShown(page, STEAM_ROWS);
+  await expect(page.getByText(FETCHING)).toHaveCount(0);
+});
