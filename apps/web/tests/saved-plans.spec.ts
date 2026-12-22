@@ -9,12 +9,13 @@ const plans = (page: Page) => page.getByRole("region", { name: "Saved plans" });
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
-/** Opens a game in the Library and returns its planner. */
+/** Opens a game in the Library, its first copy when there are several, and returns its planner. */
 async function openPlanner(page: Page, title: string) {
   await page.goto("/");
-  await card(page, title).getByRole("button", { name: title, exact: true }).click();
-  await expect(card(page, title).getByText("You paid")).toBeVisible();
-  return card(page, title).locator(".details-section").filter({ hasText: "Finish planner" });
+  const game = card(page, title).first();
+  await game.getByRole("button", { name: title, exact: true }).click();
+  await expect(game.getByText("You paid")).toBeVisible();
+  return game.locator(".details-section").filter({ hasText: "Finish planner" });
 }
 
 /** The saved plans as the database holds them: ticked sittings carry an x. */
@@ -156,4 +157,116 @@ test("a tiny leftover is shared with the sitting before it", async ({ page }) =>
   await openSuggestions(page, [{ ...INSIDE, hoursToBeat: 1.01 }]);
   await expect(plan(page).getByRole("listitem")).toContainText(["46 min", "15 min"]);
   await expect(page.getByRole("region", { name: "Top pick" })).toContainText("2 sittings of up to 1 h.");
+});
+
+/** One game owned by two people. */
+const shared = (id: string, title: string, hoursToBeat: number, one: Partial<Game>, two: Partial<Game>): Game[] =>
+  [one, two].map((copy, n) => ({
+    id: `${id}${n + 1}`,
+    identityId: `id-${id}`,
+    memberId: `member-${n + 1}`,
+    title,
+    hoursToBeat,
+    critic: 85,
+    status: "Backlog",
+    ...copy,
+  }));
+const ABANDONED_NEAR_THE_END = shared("ab", "Left Behind", 10, { status: "Abandoned", playedMinutes: 540, daysAgo: 5 }, {});
+const PAST_ITS_LENGTH = shared(
+  "past",
+  "Long Played",
+  3,
+  { status: "Beaten" },
+  { status: "Playing", playedMinutes: 390, daysAgo: 100 },
+);
+
+/** Checks that neither page plans Long Played. */
+async function expectLongPlayedUnplanned(page: Page) {
+  await expect(page.getByRole("region", { name: "Top pick" })).toContainText("Long Played");
+  await expect(plan(page)).toContainText("No plan yet");
+
+  const planner = await openPlanner(page, "Long Played");
+  const setLength = async (hours: string) => {
+    await page.getByRole("button", { name: "Edit Long Played" }).first().click();
+    await page.getByLabel("Hours to beat", { exact: true }).fill(hours);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+  };
+  // A length that leaves time makes the planner appear, so its absence later means something.
+  await setLength("10");
+  await expect(planner).toContainText("4 sittings, about 3.5 h in all.");
+  await setLength("3");
+  await expect(planner).toHaveCount(0);
+}
+
+test("beside an abandoned copy, the Library plans the copy Suggestions plans", async ({ page }) => {
+  await openSuggestions(page, ABANDONED_NEAR_THE_END);
+  await expect(plan(page)).toContainText("10 sittings to finish");
+
+  const planner = await openPlanner(page, "Left Behind");
+  await expect(planner).toContainText("10 sittings, about 10 h in all.");
+  await planner.getByRole("button", { name: "Build plan" }).click();
+  await expect(planner).toContainText("0 of 10 sittings done, about 10 h left.");
+  await page.goto("/suggestions");
+  await expect(plan(page)).toContainText("0 of 10 sittings done");
+});
+
+test("beside a beaten copy, a game played past its length has no plan in either place", async ({ page }) => {
+  await openSuggestions(page, PAST_ITS_LENGTH);
+  await expectLongPlayedUnplanned(page);
+});
+
+test("someone's wishlist copy doesn't stand in for the copy being played", async ({ page }) => {
+  const [, playing] = PAST_ITS_LENGTH;
+  const wished: Game = { ...playing, id: "wish", memberId: "three", status: "Wishlist", playedMinutes: 0, daysAgo: undefined };
+  await openSuggestions(page, [wished, playing]);
+  await expectLongPlayedUnplanned(page);
+});
+
+test("Suggestions ranks a mixed library as it did before the Library used the same copy", async ({ page }) => {
+  await openSuggestions(
+    page,
+    [
+      INSIDE,
+      HADES,
+      ...ABANDONED_NEAR_THE_END,
+      ...PAST_ITS_LENGTH,
+      ...shared("both", "Both Over", 6, { status: "Beaten" }, { status: "Abandoned", playedMinutes: 60, daysAgo: 40 }),
+      { id: "beaten", title: "Beaten Game", status: "Beaten", critic: 95, hoursToBeat: 2 },
+      { id: "left", title: "Abandoned Game", status: "Abandoned", critic: 70, hoursToBeat: 8, playedMinutes: 120 },
+      { id: "probably", title: "Probably Finished", status: "Owned", critic: 80, hoursToBeat: 5, playedMinutes: 400 },
+      { id: "wish", title: "Wished For", status: "Wishlist", critic: 99, hoursToBeat: 1 },
+      { id: "unknown", title: "Unknown Length", status: "Playing", critic: 88, playedMinutes: 90, daysAgo: 1 },
+      { id: "bare", title: "Title Only", status: "Owned" },
+      { id: "planned", title: "Planned Game", status: "Backlog", critic: 60, hoursToBeat: 5 },
+    ],
+    { plans: [savedPlan("planned", [60, 60, 60, 60, 60], 3), savedPlan("ab", [60, 60], 1)] },
+  );
+  await expect(page.getByRole("region", { name: "Top pick" }).getByRole("heading")).toHaveText("Hades");
+  const ranked = await page.evaluate(async () => {
+    const { loadPlayLibrary, rankLibrary, withPlans } = await import(/* @vite-ignore */ "/src/ally/playNext.ts" as string);
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const library = withPlans(await loadPlayLibrary(), await db.plans.toArray());
+    return [false, true].map((all) =>
+      rankLibrary(library, { now: Date.now(), sittingMinutes: 60, includeFinished: all, includeAbandoned: all }).picks.map(
+        (pick: any) => `${pick.id} ${pick.score}`,
+      ),
+    );
+  });
+  // Order and scores as they were at c838e44.
+  expect(ranked).toEqual([
+    ["h 88", "unknown 72", "in 59", "ab2 58", "planned 54", "past2 49", "bare 40"],
+    [
+      "ab1 88",
+      "h 88",
+      "unknown 72",
+      "both2 68",
+      "beaten 67",
+      "in 59",
+      "past1 57",
+      "planned 54",
+      "left 51",
+      "probably 50",
+      "bare 40",
+    ],
+  ]);
 });
