@@ -231,4 +231,47 @@ test.describe("on a phone", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
     });
   }
+
+  test("a wishlist with games keeps its table in a scroll box", async ({ page }) => {
+    await page.goto("/wishlist");
+    await expect(page.getByText("No wishlisted games yet.")).toBeVisible();
+    await page.evaluate(async () => {
+      const db = await new Promise<IDBDatabase>((resolve, reject) => {
+        const request = indexedDB.open("game-tracker");
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction("wishlists", "readwrite");
+      for (const [appid, title] of [[990001, "First Test Game"], [990002, "Second Test Game"]] as const) {
+        tx.objectStore("wishlists").put({
+          appid,
+          title,
+          addedAtISO: "2026-01-02T03:04:05.000Z",
+          source: "user",
+          currency: "EUR",
+          initial: 1999,
+          final: 999,
+          discountPercent: 50,
+          lastFetchedISO: "2026-01-02T03:04:05.000Z",
+        });
+      }
+      await new Promise<void>((resolve, reject) => {
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+    });
+    await page.reload();
+    await expect(page.getByRole("row")).toHaveCount(3);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+
+    const actions = page.getByRole("columnheader", { name: "Actions" });
+    await expect(actions).not.toBeInViewport();
+    await page.getByRole("region", { name: "Wishlist games" }).hover();
+    await page.mouse.wheel(1000, 0);
+    await expect(actions).toBeInViewport({ ratio: 1 });
+    await page.getByRole("row", { name: /First Test Game/ }).getByRole("button", { name: "Remove manual" }).click();
+    await expect(page.getByRole("row")).toHaveCount(2);
+    expect(await page.evaluate(() => window.scrollX)).toBe(0);
+  });
 });
