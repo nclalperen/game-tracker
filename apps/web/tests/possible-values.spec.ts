@@ -242,10 +242,10 @@ for (const known of [false, true]) {
     await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({ name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(FILE) });
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Continue", exact: true }).click();
-    await expect(dialog.getByRole("list", { name: "Values not understood" }).getByRole("listitem")).toHaveText([
-      'OpenCritic score "101": 1 row, above 100, so new games get no score.',
-      'OpenCritic score "1000": 1 row, above 100, so new games get no score.',
-    ]);
+    await expect(dialog.getByText(/^OpenCritic score above 100/)).toHaveText(
+      `OpenCritic score above 100 ("101" and "1000"): 2 rows, so the file's scores are left out.`,
+    );
+    await expect(dialog.getByText("not understood")).toHaveCount(0);
     if (known) await dialog.getByLabel("Use the file's values for games I already have").check();
     await dialog.getByRole("button", { name: "Import rows", exact: true }).click();
     await expect(page.getByText("ready for enrichment")).toBeVisible();
@@ -263,6 +263,32 @@ for (const known of [false, true]) {
         ["Backlog", ...(hours == null ? [] : [`${hours} h to beat`]), ...(score == null ? [] : [`OpenCritic ${score}`]), "PC"],
       );
     }
+  });
+}
+
+for (const { scores, line } of [
+  { scores: ["101"], line: `OpenCritic score above 100 ("101"): 1 row, so the file's score is left out.` },
+  { scores: ["101", "80", "101"], line: `OpenCritic score above 100 ("101"): 2 rows, so the file's scores are left out.` },
+  { scores: ["300", "101", "200"], line: `OpenCritic score above 100 ("300", "101" and "200"): 3 rows, so the file's scores are left out.` },
+  { scores: ["300", "101", "200", "150"], line: `OpenCritic score above 100 ("300", "101", "200" and 1 more): 4 rows, so the file's scores are left out.` },
+  { scores: Array.from({ length: 60 }, (_, n) => `${150 + 14 * n}`), line: `OpenCritic score above 100 ("150", "164", "178" and 57 more): 60 rows, so the file's scores are left out.` },
+]) {
+  test(`scores above 100 are one line, ${scores.length} in the file from ${scores[0]}, beside what is not understood`, async ({ page }) => {
+    await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
+    await openEmptyApp(page);
+    await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).first().click();
+    const rows = [...scores.map((score, n) => `Zzyx ${n},PC,5,${score}`), "Zzyx Odd,Toaster,cheap,61"];
+    await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
+      name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(["Title,Platform,Price,OpenCritic score", ...rows].join("\n")),
+    });
+    const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: "Continue", exact: true }).click();
+    await expect(dialog.getByText(/OpenCritic score/)).toHaveText([line]);
+    await expect(dialog.getByText("2 values in the file were not understood:", { exact: true })).toBeVisible();
+    await expect(dialog.getByRole("list", { name: "Values not understood" }).getByRole("listitem")).toHaveText([
+      'Platform "Toaster": 1 row, taken as PC.',
+      'Price "cheap": 1 row, new games get no price.',
+    ]);
   });
 }
 
