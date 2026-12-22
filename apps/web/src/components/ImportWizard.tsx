@@ -112,6 +112,20 @@ type PreviewBundle = {
   merge: MergeOptions;
 };
 
+/** What went wrong. The error of the Steam import has its own place, so that another one can stand next to it. */
+type Message = string | { steam?: string; other?: string } | null;
+const splitMessage = (message: Message): { steam?: string; other?: string } =>
+  typeof message === "string" ? { other: message } : (message ?? {});
+
+const NOT_LOADED =
+  'Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select source" to fetch them again.';
+const INTRO =
+  "Import a CSV or JSON export of your library. The wizard will help map fields, review rows, and optionally enrich metadata in the background.";
+/** Makes a box at least as high as the texts in its `data-room` and `data-intro`, so that they move nothing when they come. */
+const ROOM =
+  "grid before:invisible before:content-[attr(data-room)] before:[grid-area:1/1] after:invisible after:content-[attr(data-intro)] after:[grid-area:1/1]";
+const RED_BOX = "rounded-md border border-red-300 bg-red-50 px-3 py-2";
+
 const NO_WORDS: FileWord[] = [];
 const NO_PICKS: ReadonlyMap<string, string> = new Map();
 
@@ -138,7 +152,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [ownGames, setOwnGames] = useState<Games | null>(null);
   const [useFileValues, setUseFileValues] = useState(false);
   const [importing, setImporting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<Message>(null);
   const [pendingEnrichRows, setPendingEnrichRows] = useState<EnrichRow[]>([]);
   /** The last import: entries it added, and rows it left out. The other rows were there before. */
   const [outcome, setOutcome] = useState({ added: 0, notImported: 0 });
@@ -150,11 +164,16 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [steamImporting, setSteamImporting] = useState(false);
   /** Steam answered after a file was chosen, and the file was kept. */
   const [steamNotLoaded, setSteamNotLoaded] = useState(false);
+  /** Whether a file was read and waits for Steam's answer. Only counts while Steam is fetched. */
+  const [fileWaits, setFileWaits] = useState(false);
   const [steamWishlistImporting, setSteamWishlistImporting] = useState(false);
   const [wishlistSummary, setWishlistSummary] = useState<{ count: number; titles: string[] } | null>(null);
 
-  /** The file that is being read. Only the last one that was asked for is shown. */
-  const pendingRead = useRef<object | null>(null);
+  /**
+   * The file that is being read. Only the last one that was asked for is shown. If Steam was asked for
+   * after it, `steam` gives Steam's error, and the file is shown only if there is one.
+   */
+  const pendingRead = useRef<{ steam?: Promise<string | null> } | null>(null);
   /** The file that was loaded last, to tell when the same one is chosen again. */
   const lastFile = useRef({ name: "", text: "" });
   /** Whether a file was loaded since the last click on "Import from Steam". */
@@ -265,6 +284,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     pendingRead.current = null;
     fileChosenLast.current = false;
     setSteamNotLoaded(false);
+    setFileWaits(false);
     setFileName("");
     setRawRows([]);
     setCsvText(null);
@@ -327,7 +347,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   };
 
   const handleFile = async (file: File) => {
-    const read = (pendingRead.current = {});
+    const read: { steam?: Promise<string | null> } = (pendingRead.current = {});
+    setFileWaits(false);
     try {
       const text = await file.text();
       const isJson = file.name.endsWith(".json");
@@ -351,6 +372,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         throw new Error("No rows detected in file.");
       }
       const currency = await getPriceCurrency();
+      if (read.steam && pendingRead.current === read) setFileWaits(true);
+      const steamError = await read.steam;
       if (pendingRead.current !== read) return;
       pendingRead.current = null;
       fileChosenLast.current = true;
@@ -362,10 +385,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       if (file.name !== lastFile.current.name || text !== lastFile.current.text) setPicks(NO_PICKS);
       lastFile.current = { name: file.name, text };
       showRows({ rows, isList: list });
+      setError(steamError ? { steam: steamError } : null);
     } catch (err: any) {
       if (pendingRead.current !== read) return;
       pendingRead.current = null;
-      setError(err?.message || "Failed to read file.");
+      setError((now) => ({ ...splitMessage(now), other: err?.message || "Failed to read file." }));
     }
   };
 
@@ -454,9 +478,18 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setError("Save your Steam ID in Settings before importing from Steam.");
       return;
     }
-    // From here on Steam is what was chosen last, also if a file is still being read.
-    pendingRead.current = null;
+    // From here on Steam is what was chosen last. A file that is still being read waits for its answer.
+    let steamError: string | null = null;
+    const showSteamError = (message: string) => {
+      steamError = message;
+      setError((now) => ({ ...splitMessage(now), steam: message }));
+    };
+    let endWait = () => {};
+    if (pendingRead.current) {
+      pendingRead.current.steam = new Promise((resolve) => (endWait = () => resolve(steamError)));
+    }
     fileChosenLast.current = false;
+    setFileWaits(false);
     setSteamNotLoaded(false);
     setSteamImporting(true);
     setError(null);
@@ -474,8 +507,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         getRecentlyPlayed(normalizedId).catch(() => [] as SteamRecentlyPlayed[]),
       ]);
       if (!owned.length) {
-        setError("Steam did not return any owned games (library may be private).");
-        setSteamImporting(false);
+        showSteamError("Steam did not return any owned games (library may be private).");
         return;
       }
       const timestamp = new Date().toISOString();
@@ -519,8 +551,7 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       });
       const games = owned.filter((game) => game.appId > 0);
       if (!games.length) {
-        setError("Steam library import produced no entries.");
-        setSteamImporting(false);
+        showSteamError("Steam library import produced no entries.");
         return;
       }
       const identities: Identity[] = games.map((game) => ({
@@ -554,10 +585,12 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       });
       await setSetting("steam.lastSyncAt", timestamp);
       const own = await readOwnGames();
-      if (fileChosenLast.current || pendingRead.current) {
+      if (fileChosenLast.current || (pendingRead.current && !pendingRead.current.steam)) {
         setSteamNotLoaded(true);
         return;
       }
+      pendingRead.current = null;
+      setError(null);
       setOwnGames(own);
       setPreview({ identities, library: libraryItems, merge: { mode: "refresh", noMembers: true } });
       setLeftOut(new Set());
@@ -567,8 +600,9 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
       setAutoStartEnrich(true);
       setStep("review");
     } catch (err: any) {
-      setError(describeSteamError(err, "Steam import failed."));
+      showSteamError(describeSteamError(err, "Steam import failed."));
     } finally {
+      endWait();
       setSteamImporting(false);
     }
   };
@@ -735,6 +769,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   };
 
   const stepIndex = STEPS.indexOf(step);
+  const { steam: steamError, other: otherError } = splitMessage(error);
+  const steamNews = steamNotLoaded || steamImporting;
+  /** The first step has its room from the start: the intro stands there until there is something to say. */
+  const room = { "data-room": NOT_LOADED, "data-intro": step === "source" ? INTRO : undefined };
 
   return (
     <Modal open={open} onClose={handleClose} title="Import Library">
@@ -750,17 +788,31 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
         ))}
       </div>
 
-      {error && (
-        <div role="alert" className="mt-3 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-700">
-          {error}
+      {(steamNews || (step === "source" && !steamError)) && (
+        <div role="status" {...room} className={`mt-3 text-sm ${steamNews ? "text-zinc-700" : "text-zinc-600"} ${ROOM}`}>
+          <p className="[grid-area:1/1]">
+            {steamNotLoaded
+              ? NOT_LOADED
+              : !steamImporting
+                ? INTRO
+                : fileWaits
+                  ? "Your file is read and waits for Steam's answer; it opens if Steam brings no games."
+                  : otherError
+                    ? "Your Steam library is still being fetched."
+                    : "Fetching your Steam library..."}
+          </p>
         </div>
       )}
 
-      {steamNotLoaded && (
-        <p role="status" className="mt-3 text-sm text-zinc-700">
-          Your Steam games were not loaded because you chose a file; press "Import from Steam" in the step "Select
-          source" to fetch them again.
-        </p>
+      {error && (
+        <div role="alert" className="mt-3 space-y-3 text-sm text-red-700">
+          {steamError && (
+            <div {...room} className={ROOM}>
+              <div className={`flex items-center [grid-area:1/1] ${RED_BOX}`}>{steamError}</div>
+            </div>
+          )}{" "}
+          {otherError && <div className={RED_BOX}>{otherError}</div>}
+        </div>
       )}
 
       <div
@@ -874,11 +926,6 @@ function SourceStep({
 }) {
   return (
     <div className="space-y-4">
-      <p className="text-sm text-zinc-600">
-        Import a CSV or JSON export of your library. The wizard will help map fields,
-        review rows, and optionally enrich metadata in the background.
-      </p>
-
       <div className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
