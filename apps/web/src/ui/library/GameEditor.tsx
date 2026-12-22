@@ -221,7 +221,12 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
 
   const remove = async () => {
     if (!confirm(`Delete "${title || "this game"}" from your library?`)) return;
-    await db.library.delete(row.id);
+    await db.transaction("rw", db.library, db.plans, async () => {
+      await db.library.delete(row.id);
+      // The plan belongs to the game, so it stays while another copy does.
+      const copies = await db.library.where("identityId").equals(row.identityId).count();
+      if (copies === 0) await db.plans.where("identityId").equals(row.identityId).delete();
+    });
     invalidateGameDetails(row.identityId);
     notifyLibraryChanged();
     onNotify(`${title || "Game"} deleted.`);

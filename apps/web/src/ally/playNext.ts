@@ -109,20 +109,26 @@ export function withPlans(library: PlayLibrary, plans: PlanRow[]): PlayLibrary {
   return { ...library, candidates };
 }
 
-/** Rates one game the person asked for by name, whatever would keep it out of the ranking. */
+/**
+ * Rates one game the person asked for by name, whatever would keep it out of the ranking.
+ * When people have copies of it, the one the ranking would suggest comes first, then a
+ * wishlist copy, and a finished or abandoned one only when there is no other.
+ */
 export function pickGame(
   library: PlayLibrary,
   identityId: string,
   options: Pick<RankOptions, "now" | "sittingMinutes">,
 ): PlayPick | null {
-  const candidates = library.candidates
-    .filter((candidate) => library.gameById.get(candidate.id)?.item.identityId === identityId)
-    .map((candidate) => (candidate.status === "Wishlist" ? { ...candidate, status: "Owned" } : candidate));
-  const { picks } = rankLibrary(
-    { ...library, candidates },
-    { ...options, includeFinished: true, includeAbandoned: true },
+  const copies = library.candidates.filter(
+    (candidate) => library.gameById.get(candidate.id)?.item.identityId === identityId,
   );
-  return picks[0] ?? null;
+  const owned = copies.map((copy) => (copy.status === "Wishlist" ? { ...copy, status: "Owned" } : copy));
+  const best = (candidates: PlayCandidate[], include = false) =>
+    rankLibrary(
+      { ...library, candidates },
+      { ...options, includeFinished: include, includeAbandoned: include },
+    ).picks[0];
+  return best(copies) ?? best(owned) ?? best(owned, true) ?? null;
 }
 
 /** Changes a game's status, along with any copy the same person is also playing. */
