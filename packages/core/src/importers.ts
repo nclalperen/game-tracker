@@ -55,13 +55,13 @@ export function detectAccountFromText(
   return undefined;
 }
 
-/** Pull appid from any string field containing a Steam store link */
-function extractSteamAppIdFromRow(row: Record<string, unknown>): number | undefined {
+/** The first Steam store link in any column of a row: its app id, and the column that holds it. */
+export function findSteamLink(row: Record<string, unknown>): { appid: number; column: string } | undefined {
   const re = /store\.steampowered\.com\/app\/(\d+)/i;
-  for (const v of Object.values(row)) {
+  for (const [column, v] of Object.entries(row)) {
     if (typeof v === "string") {
       const m = v.match(re);
-      if (m) return Number(m[1]);
+      if (m) return { appid: Number(m[1]), column };
     }
   }
   return undefined;
@@ -75,16 +75,42 @@ export function readPriceCurrency(row: IncomingRow, map: FieldMap): string | nul
   );
 }
 
+/** A value of the file that means nothing to the app, and the number of rows that have it. */
+export type NotUnderstood = {
+  field: "status" | "platform" | "price" | "currencyCode" | "playedHours";
+  value: string;
+  count: number;
+  /** For a currency written next to an amount: the first such price in full, as in "5 Euro". */
+  example?: string;
+};
+
+/** What stands next to the amount in a price: "Euro" in "5 Euro", "$" in "$5". Empty for a bare number. */
+function markInPrice(price: string): string {
+  const mark = price.replace(/[\d.,\s'\u2019]+/g, " ").trim();
+  return /[\p{L}\p{Sc}]/u.test(mark) ? mark : "";
+}
+
 /**
- * Turn rows into games. `skipped` counts the rows without a title. In a plain list,
- * `withoutLink` holds the ids of the library rows whose line had no link, as those
- * may be headings.
+ * Turn rows into games. `skipped` counts the rows without a title, and `untitled` holds
+ * their cells that are not empty. In a plain list, `withoutLink` holds the ids of the
+ * library rows whose line had no link, as those may be headings. `notUnderstood` lists
+ * the values that were passed over.
  */
 export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = false) {
   const identities: Identity[] = [];
   const library: LibraryItem[] = [];
   const withoutLink: string[] = [];
-  let skipped = 0;
+  const untitled: IncomingRow[] = [];
+  const notUnderstood = new Map<string, NotUnderstood>();
+  const addNotUnderstood = (field: NotUnderstood["field"], value: string, example?: string) => {
+    if (!value) return;
+    const key = `${field} ${value}`;
+    const known = notUnderstood.get(key);
+    if (known) {
+      known.count++;
+      known.example ??= example;
+    } else notUnderstood.set(key, { field, value, count: 1, ...(example ? { example } : {}) });
+  };
   const identitiesByKey = new Map<string, Identity>();
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
@@ -94,17 +120,18 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     // Only the app's own export has this column. Its titles are complete, "|" included.
     const title = map.title === "title" && r.identityId ? raw : extractTitle(raw);
     if (!title) {
-      skipped++;
+      untitled.push(Object.fromEntries(Object.keys(r).map((column) => [column, cell(r, column)]).filter(([, text]) => text)));
       continue;
     }
 
     // Platform
-    const platform =
-      normalizePlatform(cell(r, map.platform)) ?? "PC";
+    const knownPlatform = normalizePlatform(cell(r, map.platform));
+    if (!knownPlatform) addNotUnderstood("platform", cell(r, map.platform));
+    const platform = knownPlatform ?? "PC";
 
     // Rows of one title and platform are a game, but not if only one has a Steam number
     // or the numbers differ. `mergeGames` decides which of those belong together.
-    const appid = extractSteamAppIdFromRow(r);
+    const appid = findSteamLink(r)?.appid;
     const key = `${title.toLowerCase()}__${platform}__${appid ?? ""}`;
     let identity = identitiesByKey.get(key);
     if (!identity) {
@@ -114,8 +141,9 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     }
 
     // Status / member
-    const status: Status =
-      normalizeStatus(cell(r, map.status)) ?? "Backlog";
+    const knownStatus = normalizeStatus(cell(r, map.status));
+    if (!knownStatus) addNotUnderstood("status", cell(r, map.status));
+    const status: Status = knownStatus ?? "Backlog";
     const memberId = cell(r, map.memberId) || "everyone";
 
     // Account
@@ -127,7 +155,15 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
 
     // Numbers & misc
     const price = parseAmount(cell(r, map.price));
+    if (price == null) addNotUnderstood("price", cell(r, map.price));
+    const currencyCode = price != null ? readPriceCurrency(r, map) ?? undefined : undefined;
+    if (price != null && !currencyCode) {
+      const named = cell(r, map.currencyCode);
+      if (named) addNotUnderstood("currencyCode", named);
+      else addNotUnderstood("currencyCode", markInPrice(cell(r, map.price)), cell(r, map.price));
+    }
     const playedHours = parseHours(cell(r, map.playedHours));
+    if (playedHours == null) addNotUnderstood("playedHours", cell(r, map.playedHours));
     const services = cell(r, map.services)
       .split(/[,;]/)
       .map((service) => service.trim())
@@ -143,7 +179,7 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
       memberId,
       status,
       price,
-      currencyCode: price != null ? readPriceCurrency(r, map) ?? undefined : undefined,
+      currencyCode,
       acquiredAt: cell(r, map.acquiredAt) || undefined,
       services: services.length ? services : undefined,
       ocScore: parseAmount(cell(r, map.ocScore)),
@@ -152,6 +188,6 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = fals
     });
   }
 
-  return { identities, library, skipped, withoutLink };
+  return { identities, library, skipped: untitled.length, untitled, withoutLink, notUnderstood: [...notUnderstood.values()] };
 }
 

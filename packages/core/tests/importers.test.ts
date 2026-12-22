@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCSVTable } from "../src/csv";
-import { extractTitle, rowsToEntities } from "../src/importers";
+import { extractTitle, findSteamLink, rowsToEntities } from "../src/importers";
 import { cleanSearchTitle, currencyInPrice, normalizeCurrencyCode, parseAmount, parseHours, pricePerHour } from "../src/normalize";
 
 const titles = (rows: Record<string, string>[], map: Parameters<typeof rowsToEntities>[1]) =>
@@ -259,4 +259,112 @@ describe("cleanSearchTitle", () => {
     ["Dark Souls(R) III", "Dark Souls III"],
     ["NieR:Automata", "NieR Automata"],
   ])("searches for %s as %s", (title, cleaned) => expect(cleanSearchTitle(title)).toBe(cleaned));
+});
+
+describe("a file read the other way", () => {
+  const example = readFileSync(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8");
+  const read = (text: string, as?: "list" | "table") => {
+    const { rows, isList } = parseCSVTable(text, as);
+    const [title] = Object.keys(rows[0]);
+    const { identities, library, withoutLink } = rowsToEntities(rows, { title, platform: "Platform", price: "Price" }, isList);
+    const titleOf = (id: string) => identities.find((identity) => identity.id === id)!.title;
+    return {
+      isList,
+      games: library.map((item) => [titleOf(item.identityId), identities.find(({ id }) => id === item.identityId)!.platform, item.price, item.currencyCode]),
+      titles: library.map((item) => titleOf(item.identityId)),
+      withoutLink: library.filter(({ id }) => withoutLink.includes(id)).map((item) => titleOf(item.identityId)),
+    };
+  };
+
+  it("gives all titles of the example under a heading with a comma, and names the heading", () => {
+    const text = `Games, 2025\n${example.trim().replace(/:\s*(?=https?:)/g, ", ")}`;
+    expect(read(text).isList).toBe(false);
+    const list = read(text, "list");
+    expect(list.isList).toBe(true);
+    expect(list.titles).toEqual(["Games, 2025", ...read(example).titles]);
+    expect(list.titles).toHaveLength(735);
+    expect(list.withoutLink).toEqual(["Games, 2025", "Clair Obscur: Expedition 33"]);
+  });
+
+  it("gives plain titles without links as a list", () => {
+    const text = "Hades\nYes, Your Grace\nCeleste";
+    expect(parseCSVTable(text).isList).toBe(false);
+    expect(read(text, "list").titles).toEqual(["Hades", "Yes, Your Grace", "Celeste"]);
+  });
+
+  it("gives a table whose notes hold links as a table", () => {
+    const text = "Title, Platform, Price, Notes\nHades, Switch, €5, see https://a.example/1\nCeleste, Xbox, €6, Steam: https://a.example/2";
+    expect(parseCSVTable(text).isList).toBe(true);
+    expect(read(text, "table").games).toEqual([["Hades", "Switch", 5, "EUR"], ["Celeste", "Xbox", 6, "EUR"]]);
+  });
+
+  it("changes nothing when it is read that way anyway", () => {
+    expect(parseCSVTable(example, "list")).toEqual(parseCSVTable(example));
+    const table = "Title,Price\nHades,5";
+    expect(parseCSVTable(table, "table")).toEqual(parseCSVTable(table));
+    expect(parseCSVTable("Hades", "table").rows).toEqual([]);
+  });
+});
+
+describe("what a file holds that is not taken along", () => {
+  const map = { title: "Title", platform: "Platform", status: "Status", price: "Price", currencyCode: "Currency", playedHours: "Hours" };
+  const row = (cells: Partial<Record<"Title" | "Platform" | "Status" | "Price" | "Currency" | "Hours", string>>) => ({
+    Title: "A", Platform: "", Status: "", Price: "", Currency: "", Hours: "", ...cells,
+  });
+  const notUnderstood = (...rows: ReturnType<typeof row>[]) =>
+    rowsToEntities(rows, map).notUnderstood.map(({ field, value, count, example }) => [field, value, count, ...(example ? [example] : [])]);
+
+  it("names each value that is not understood, with its number of rows", () => {
+    expect(
+      notUnderstood(
+        row({ Status: "Completed", Platform: "Wii U", Price: "12€50", Hours: "15-20" }),
+        row({ Status: "Completed", Price: "-€5" }),
+        row({ Price: "TRY 5 (EUR 1)" }),
+      ),
+    ).toEqual([
+      ["platform", "Wii U", 1],
+      ["status", "Completed", 2],
+      ["price", "12€50", 1],
+      ["playedHours", "15-20", 1],
+      ["price", "-€5", 1],
+      ["price", "TRY 5 (EUR 1)", 1],
+    ]);
+  });
+
+  it("names a currency once, whether it stands in its column or at the price", () => {
+    expect(notUnderstood(row({ Price: "5 Euro" }), row({ Price: "19.99 Euro" }), row({ Price: "7", Currency: "Euro" }), row({ Price: "$5" }))).toEqual([
+      ["currencyCode", "Euro", 3, "5 Euro"],
+      ["currencyCode", "$", 1, "$5"],
+    ]);
+  });
+
+  it("names nothing that is understood, empty or of no use", () => {
+    expect(
+      notUnderstood(
+        row({ Status: "Beaten", Platform: "PS5", Price: "$19.99", Currency: "USD", Hours: "11h 30m" }),
+        row({ Price: "5 EUR", Currency: "Euro" }),
+        row({ Price: "5" }),
+        row({ Currency: "Euro" }),
+        row({ Title: "", Status: "Completed" }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("gives what the rows without a title hold", () => {
+    const { untitled, skipped } = rowsToEntities([row({}), row({ Title: "https://a.example/1", Price: "5" }), row({ Title: "", Status: "Owned" })], map);
+    expect(untitled).toEqual([{ Title: "https://a.example/1", Price: "5" }, { Status: "Owned" }]);
+    expect(skipped).toBe(2);
+  });
+
+  it("finds none of this in the example file", () => {
+    const example = readFileSync(new URL("../../../csvexample/steamcsvexample.csv", import.meta.url), "utf8");
+    const { rows, headers } = parseCSVTable(example);
+    expect(rowsToEntities(rows, { title: headers[0] }, true)).toMatchObject({ untitled: [], notUnderstood: [] });
+  });
+
+  it("tells which column a Steam number comes from", () => {
+    const link = "https://store.steampowered.com/app/620";
+    expect(findSteamLink({ Title: "Portal 2", Notes: "see https://a.example", Link: link })).toEqual({ appid: 620, column: "Link" });
+    expect(findSteamLink({ Title: "Portal 2" })).toBeUndefined();
+  });
 });
