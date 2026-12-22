@@ -53,6 +53,15 @@ export async function countSampleGames(): Promise<number> {
   return db.library.filter((row) => row.source === SAMPLE_SOURCE).count();
 }
 
+/** The user's own library. The example games are no match for an import, as they are removed again. */
+export async function readOwnGames(): Promise<{ identities: Identity[]; library: LibraryItem[] }> {
+  const [identities, rows] = await Promise.all([db.identities.toArray(), db.library.toArray()]);
+  const library = rows.filter((row) => row.source !== SAMPLE_SOURCE);
+  const used = new Set(library.map((row) => row.identityId));
+  const samples = new Set(SAMPLE_IDENTITIES.map(({ id }) => id));
+  return { identities: identities.filter(({ id }) => used.has(id) || !samples.has(id)), library };
+}
+
 /** Remove the example games. One that also has an entry of the user's own keeps its details. */
 export async function removeSampleGames() {
   await db.transaction("rw", db.identities, db.library, db.plans, async () => {

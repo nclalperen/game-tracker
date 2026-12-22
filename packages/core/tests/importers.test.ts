@@ -224,6 +224,18 @@ describe("parseAmount", () => {
   ])("reads %s as %s", (text, amount) => expect(parseAmount(text)).toBe(amount));
 });
 
+describe("games of one title in a file", () => {
+  const link = (appid?: number) => (appid ? `https://store.steampowered.com/app/${appid}` : "");
+  const appids = (...links: Array<number | undefined>) => {
+    const { identities, library } = rowsToEntities(links.map((appid) => ({ Title: "Prey", Link: link(appid) })), { title: "Title" });
+    return library.map((row) => identities.find(({ id }) => id === row.identityId)?.appid);
+  };
+  it("are apart if their Steam numbers differ, else one", () => {
+    expect(appids(3970, 480490, 3970)).toEqual([3970, 480490, 3970]);
+    expect(appids(undefined, 3970, 480490, undefined)).toEqual([undefined, 3970, 480490, undefined]);
+  });
+});
+
 describe("parseHours", () => {
   it.each([
     ["11", 11],

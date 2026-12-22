@@ -15,7 +15,7 @@ async function chooseFile(page: Page, content: string, name = "games.csv") {
 
 async function importRows(page: Page) {
   await page.getByRole("button", { name: "Import rows" }).click();
-  await expect(page.getByText("newly imported rows are ready")).toBeVisible();
+  await expect(page.getByText("ready for enrichment")).toBeVisible();
 }
 
 /** The parts of the library that a CSV file carries, as the app shows them. */
@@ -51,7 +51,7 @@ test("a plain list names the lines without a link and takes the ticked ones alon
   const unsure = page.getByRole("group", { name: "These 2 lines have no link." });
   await expect(unsure.getByLabel("Clair Obscur: Expedition 33")).toBeChecked();
   await unsure.getByLabel("Wanted this year").uncheck();
-  await expect(page.getByText("2 identities and 2 library rows detected.")).toBeVisible();
+  await expect(page.getByText("2 rows with 2 games detected.")).toBeVisible();
   await importRows(page);
   await expect(page.getByText("2 newly imported rows are ready")).toBeVisible();
 
@@ -68,7 +68,7 @@ test("a line stays unticked after going back, but not in another file", async ({
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByLabel("Wanted this year")).not.toBeChecked();
   await expect(page.getByLabel("Limbo")).toBeChecked();
-  await expect(page.getByText("2 identities and 2 library rows detected.")).toBeVisible();
+  await expect(page.getByText("2 rows with 2 games detected.")).toBeVisible();
 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -79,7 +79,7 @@ test("a line stays unticked after going back, but not in another file", async ({
   });
   await page.getByRole("button", { name: "Continue" }).click();
   await expect(page.getByLabel("Celeste")).toBeChecked();
-  await expect(page.getByText("3 identities and 3 library rows detected.")).toBeVisible();
+  await expect(page.getByText("3 rows with 3 games detected.")).toBeVisible();
 });
 
 test("a price keeps the currency written next to it", async ({ page }) => {
