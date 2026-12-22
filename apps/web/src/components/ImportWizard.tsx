@@ -2,10 +2,12 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import Modal from "./Modal";
 import {
   db,
+  getImportWords,
   getPriceCurrency,
   getSetting,
   replaceSteamOwnedRows,
   replaceSteamRecentRows,
+  saveImportWords,
   setSetting,
   upsertWishlist,
   withoutSteamAmounts,
@@ -60,7 +62,7 @@ import {
 import { NotUnderstoodValues, UntitledRows } from "@/components/ImportGaps";
 import { ReadingChoice, ReadingNote, type Reading } from "@/components/ImportReading";
 import ImportReviewTable from "@/components/ImportReviewTable";
-import ImportWords from "@/components/ImportWords";
+import ImportWords, { earlierPicks } from "@/components/ImportWords";
 import { CurrencySelect } from "@/components/settings/ui";
 import { isBackupContent } from "@/utils/backup";
 import { formatMoney } from "@/utils/currency";
@@ -130,6 +132,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const [leftOut, setLeftOut] = useState<ReadonlySet<string>>(new Set());
   /** What the user picked for words of the file, by the key of the word. Kept until there is another file. */
   const [picks, setPicks] = useState(NO_PICKS);
+  /** What was picked in earlier imports, read together with the library. */
+  const [remembered, setRemembered] = useState(NO_PICKS);
   /** The library that the review is worked out from. Null until it is read. */
   const [ownGames, setOwnGames] = useState<Games | null>(null);
   const [useFileValues, setUseFileValues] = useState(false);
@@ -204,9 +208,11 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     let cancelled = false;
     const leaveReview = openImportReview();
     setOwnGames(null);
-    readOwnGames().then(
-      (games) => {
-        if (!cancelled) setOwnGames(games);
+    Promise.all([readOwnGames(), getImportWords()]).then(
+      ([games, earlierWords]) => {
+        if (cancelled) return;
+        setRemembered(earlierWords);
+        setOwnGames(games);
       },
       (err) => {
         if (!cancelled) setError(err?.message || "Failed to read your library.");
@@ -614,13 +620,23 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
     setImporting(true);
     setError(null);
     try {
-      const { own, result, stopped } = await db.transaction("rw", db.identities, db.library, async () => {
+      const { own, result, stopped } = await db.transaction("rw", db.identities, db.library, db.settings, async () => {
         const own = await readOwnGames();
         const result = mergePreview(picked, own, leftOut, useFileValues);
         const stopped = describeShown(result, own) !== describeShown(merged, ownGames);
         if (!stopped) {
           await db.identities.bulkPut(result.identities);
           await db.library.bulkPut(result.library);
+          if (words.length) {
+            await saveImportWords(
+              new Map(
+                words.map(({ key, reads }) => {
+                  const meaning = meanings.get(key);
+                  return [key, meaning === reads ? null : meaning ?? null];
+                }),
+              ),
+            );
+          }
         }
         return { own, result, stopped };
       });
@@ -668,14 +684,17 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   }, [pendingEnrichRows, snapshot.sessionId, start]);
 
   const words = preview?.words ?? NO_WORDS;
+  const earlier = useMemo(() => earlierPicks(words, remembered), [words, remembered]);
+  /** What the words mean where it isn't what the app reads. */
+  const meanings = useMemo((): ReadonlyMap<string, string> => new Map([...earlier, ...picks]), [earlier, picks]);
   /** `preview` as if the picked words stood in the file. A new `preview` would make the review read the library again. */
   const picked = useMemo((): PreviewBundle | null => {
     if (!preview) return null;
     const { library, merge } = preview;
     const rows = { library, statusUnknown: merge.statusUnknown ?? new Set<string>() };
-    const { library: pickedLibrary, statusUnknown } = applyPicks(rows, words, picks, priceCurrency);
+    const { library: pickedLibrary, statusUnknown } = applyPicks(rows, words, meanings, priceCurrency);
     return { ...preview, library: pickedLibrary, merge: { ...merge, statusUnknown } };
-  }, [preview, words, picks, priceCurrency]);
+  }, [preview, words, meanings, priceCurrency]);
   const pickWord = useCallback(
     (key: string, meaning: string) => {
       // What is being written is what was shown.
@@ -690,10 +709,10 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
   const statusFromOtherRow = useMemo(
     () =>
       picked && ownGames && merged?.repeated.length &&
-      words.some(({ key, field, reads }) => field === "status" && (picks.get(key) ?? reads) === NOT_SURE)
+      words.some(({ key, field, reads }) => field === "status" && (meanings.get(key) ?? reads) === NOT_SURE)
         ? rowsWithStatusFromOther(picked, ownGames, leftOut, useFileValues)
         : new Set<string>(),
-    [picked, words, picks, ownGames, merged, leftOut, useFileValues],
+    [picked, words, meanings, ownGames, merged, leftOut, useFileValues],
   );
 
   /**
@@ -786,7 +805,8 @@ export default function ImportWizard({ open, onClose, onImported }: ImportWizard
           <ReviewStep
             preview={picked}
             merged={merged}
-            picks={picks}
+            picks={meanings}
+            earlier={new Set([...earlier.keys()].filter((key) => !picks.has(key)))}
             onPick={pickWord}
             statusFromOtherRow={statusFromOtherRow}
             reading={reading}
@@ -1086,6 +1106,7 @@ function ReviewStep({
   preview,
   merged,
   picks,
+  earlier,
   onPick,
   statusFromOtherRow,
   reading,
@@ -1106,6 +1127,8 @@ function ReviewStep({
   /** What the import will do to the library. */
   merged: MergedGames;
   picks: ReadonlyMap<string, string>;
+  /** Keys of the words that are set as in an earlier import, and not changed since. */
+  earlier: ReadonlySet<string>;
   onPick: (key: string, meaning: string) => void;
   /** Ids of rows whose status was not understood, but whose new game gets one from another row. */
   statusFromOtherRow: ReadonlySet<string>;
@@ -1152,6 +1175,7 @@ function ReviewStep({
       <ImportWords
         words={preview.words ?? NO_WORDS}
         picks={picks}
+        earlier={earlier}
         onPick={onPick}
         priceCurrency={priceCurrency}
         statusFromOtherRow={statusFromOtherRow}

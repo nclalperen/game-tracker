@@ -23,10 +23,22 @@ function optionsFor({ field, reads }: FileWord): Option[] {
   return [...currencies.slice(0, 2), { value: reads, label: currencyName(reads) }, ...currencies.slice(2)];
 }
 
+/** The earlier choices that say something else than the app does, and that the menu of the word still offers. */
+export function earlierPicks(words: FileWord[], remembered: ReadonlyMap<string, string>): Map<string, string> {
+  return new Map(
+    words.flatMap((word) => {
+      const meaning = remembered.get(word.key);
+      const counts = meaning != null && meaning !== word.reads && optionsFor(word).some(({ value }) => value === meaning);
+      return counts ? [[word.key, meaning] as const] : [];
+    }),
+  );
+}
+
 /** Each status and currency word of the file with a menu for what it means. */
 export default function ImportWords({
   words,
   picks,
+  earlier,
   onPick,
   priceCurrency,
   statusFromOtherRow,
@@ -35,6 +47,8 @@ export default function ImportWords({
   words: FileWord[];
   /** By the key of the word. The others mean what the app reads. */
   picks: ReadonlyMap<string, string>;
+  /** Keys of the words that are set as in an earlier import, and not changed since. */
+  earlier: ReadonlySet<string>;
   onPick: (key: string, meaning: string) => void;
   /** What a price without a currency of its own gets. */
   priceCurrency: string | null;
@@ -64,6 +78,9 @@ export default function ImportWords({
   const intro = [
     unknown === 1 ? `The app doesn't know 1 word of your file. Pick what it means, or leave it at "Not sure".` : "",
     unknown > 1 ? `The app doesn't know ${unknown} words of your file. Pick what they mean, or leave them at "Not sure".` : "",
+    earlier.size
+      ? `${earlier.size}${unknown ? "" : earlier.size === 1 ? " word" : " words"} ${earlier.size === 1 ? "is" : "are"} set as you chose last time.`
+      : "",
     unknown === words.length ? "" : unknown ? "The words it knows follow, filled in." : "The status and currency words of your file follow, filled in.",
     keepsOwn ? `Games you already have keep what you have, unless you tick "Use the file's values" below.` : "",
   ];
@@ -80,6 +97,7 @@ export default function ImportWords({
           const value = picks.get(key) ?? reads;
           const noun = field === "currencyCode" ? "price" : "row";
           const facts = [`${rowIds.length} ${noun}${rowIds.length === 1 ? "" : "s"}`];
+          if (earlier.has(key)) facts.push("your earlier choice");
           if (value === NOT_SURE) facts.push(describeUnsure(entry));
           return (
             <WordLine

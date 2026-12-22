@@ -1181,3 +1181,65 @@ for (const width of [1280, 375]) {
     expect(await wide()).toEqual([]);
   });
 }
+
+test("what was picked is filled in for the next file, marked, and forgotten when it is set back", async ({ page }) => {
+  const kept = async () => (await dumpStores(page)).settings.find(({ key }) => key === "import.words")?.value;
+  const version = () => page.evaluate(async () => (await indexedDB.databases()).find(({ name }) => name === "game-tracker")!.version);
+  await chooseFile(page, "Title,Status,Price\nA,On hold,5 kr\nB,Shelved,€6\nC,Complete,7 kr");
+  const versionBefore = await version();
+  await next(page);
+  await menu(page, 'Status "On hold"').selectOption("Abandoned");
+  await menu(page, 'Currency "kr"').selectOption("SEK");
+  await menu(page, 'Status "Complete"').selectOption("Not sure");
+  await menu(page, 'Currency "€"').selectOption("No currency");
+  await menu(page, 'Currency "€"').selectOption("Euro (EUR)");
+  await expect(page.getByText("chose last time")).toHaveCount(0);
+
+  // Closing the window keeps nothing.
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await kept()).toBeUndefined();
+  await openImport(page);
+  await finish(page);
+  expect(await kept()).toEqual({ "status on hold": "Abandoned", "currencyCode kr": "SEK", "status complete": "not sure" });
+  expect(await version()).toBe(versionBefore);
+
+  await chooseFile(page, "Title,Status,Price\nD,on_hold,€8\nE,Shelved,9 kr\nF,COMPLETE,\nG,Beaten,");
+  await next(page);
+  await expect(listed(page, "Words in the file")).toHaveCount(6);
+  expect(await wordLines(page)).toEqual([
+    'Status "on_hold": 1 row, your earlier choice. [Abandoned]',
+    'Status "Shelved": 1 row, new games get Backlog. [Not sure]',
+    'Currency "kr", as in "9 kr": 1 price, your earlier choice. [Swedish Krona (SEK)]',
+    'Currency "€", as in "€8": 1 price. [Euro (EUR)]',
+    'Status "COMPLETE": 1 row, your earlier choice, new games get Backlog. [Not sure]',
+    'Status "Beaten": 1 row. [Beaten]',
+  ]);
+  await expect(page.getByText("3 are set as you chose last time.")).toBeVisible();
+  await menu(page, 'Status "on_hold"').selectOption("Not sure");
+  await menu(page, 'Currency "kr"').selectOption("NOK");
+  await expect(page.getByText("1 is set as you chose last time.")).toBeVisible();
+  expect((await wordLines(page)).slice(0, 3)).toEqual([
+    'Status "on_hold": 1 row, new games get Backlog. [Not sure]',
+    'Status "Shelved": 1 row, new games get Backlog. [Not sure]',
+    'Currency "kr", as in "9 kr": 1 price. [Norwegian Krone (NOK)]',
+  ]);
+  const shown = await readTable(page);
+  expect(shown.map((row) => row[2])).toEqual(["Backlog", "Backlog", "Backlog", "Beaten"]);
+  await finish(page);
+  expect(await kept()).toEqual({ "currencyCode kr": "NOK", "status complete": "not sure" });
+
+  // A file without the words leaves them. What is no status or currency is ignored.
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const { value } = await db.settings.get("import.words");
+    await db.settings.put({ key: "import.words", value: { ...value, "status shelved": "Someday", "currencyCode $": 5 } });
+  });
+  await chooseFile(page, "Title,Status,Price\nH,Shelved,$3\nI,Beaten,");
+  await next(page);
+  await expect(menu(page, 'Status "Shelved"')).toHaveValue("not sure");
+  await expect(menu(page, 'Currency "$"')).toHaveValue("not sure");
+  await expect(page.getByText("chose last time")).toHaveCount(0);
+  await finish(page);
+  expect(await kept()).toEqual({ "currencyCode kr": "NOK", "status complete": "not sure" });
+});
