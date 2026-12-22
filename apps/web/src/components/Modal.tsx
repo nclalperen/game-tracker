@@ -49,7 +49,8 @@ export default function Modal({
         if (event.target === event.currentTarget && !event.currentTarget.open) onClose();
       }}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        // The second press of a double click was meant for what stood there before.
+        if (event.target === event.currentTarget && event.detail <= 1) onClose();
       }}
     >
       <div className="modal__panel">
