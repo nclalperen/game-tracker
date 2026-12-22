@@ -2,6 +2,7 @@
 import type { LibraryItem, Identity, Platform, Status } from "./types";
 import { nanoid } from "./uid";
 import {
+  currencyInPrice,
   normalizeCurrencyCode,
   normalizePlatform,
   normalizeStatus,
@@ -66,26 +67,32 @@ function extractSteamAppIdFromRow(row: Record<string, unknown>): number | undefi
   return undefined;
 }
 
-const STEAM_STORE = "store.steampowered.com";
+/** The currency of a row's price. One written next to the amount counts before the currency column. */
+export function readPriceCurrency(row: IncomingRow, map: FieldMap): string | null {
+  return (
+    currencyInPrice(map.price && row[map.price]) ??
+    normalizeCurrencyCode(map.currencyCode && row[map.currencyCode])
+  );
+}
 
 /**
- * Turn rows into games. `skipped` counts the rows that held none: those without a
- * title and, in a plain list of Steam links, the lines without a link.
+ * Turn rows into games. `skipped` counts the rows without a title. In a plain list,
+ * `withoutLink` holds the ids of the library rows whose line had no link, as those
+ * may be headings.
  */
-export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
+export function rowsToEntities(rows: IncomingRow[], map: FieldMap, isList = false) {
   const identities: Identity[] = [];
   const library: LibraryItem[] = [];
+  const withoutLink: string[] = [];
   let skipped = 0;
   const idByKey = new Map<string, string>();
   const identityById = new Map<string, Identity>(); // keep reference to update existing
   // JSON files can hold numbers, so every cell is read as text.
   const cell = (row: IncomingRow, column?: string) => (column ? String(row[column] ?? "").trim() : "");
-  const isLinkList = rows.some((row) => cell(row, map.title).includes(STEAM_STORE));
 
   for (const r of rows) {
-    const hasLink = Object.values(r).some((value) => String(value).includes(STEAM_STORE));
     const raw = cell(r, map.title);
-    const title = isLinkList && !hasLink ? "" : extractTitle(raw);
+    const title = extractTitle(raw);
     if (!title) {
       skipped++;
       continue;
@@ -142,14 +149,16 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
       .filter(Boolean);
 
     // Library item
+    const id = nanoid();
+    if (isList && !/https?:\/\//i.test(raw)) withoutLink.push(id);
     library.push({
-      id: nanoid(),
+      id,
       identityId,
       accountId: accountIdText || undefined,
       memberId,
       status,
       price,
-      currencyCode: price != null ? normalizeCurrencyCode(cell(r, map.currencyCode)) ?? undefined : undefined,
+      currencyCode: price != null ? readPriceCurrency(r, map) ?? undefined : undefined,
       acquiredAt: cell(r, map.acquiredAt) || undefined,
       services: services.length ? services : undefined,
       ocScore: parseAmount(cell(r, map.ocScore)),
@@ -158,6 +167,6 @@ export function rowsToEntities(rows: IncomingRow[], map: FieldMap) {
     });
   }
 
-  return { identities, library, skipped };
+  return { identities, library, skipped, withoutLink };
 }
 
