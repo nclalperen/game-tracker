@@ -84,3 +84,140 @@ test("prices show their own sign, on the card, in the table and in the details",
     await expect(page.getByRole("cell", { name: price, exact: true })).toBeVisible();
   }
 });
+
+/** Opens the details of a game Steam sells, with this price already saved on this device. */
+async function openSteamGame(page: Page, final: number) {
+  await openGames(page, { Celeste: { price: 3, currencyCode: "EUR" } });
+  await page.evaluate(async (final) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.update("Celeste", { appid: 504230 });
+    const lastFetchedISO = new Date().toISOString();
+    await db.steamPrices.put({ appid: 504230, currency: "USD", initial: final, final, discountPercent: 0, lastFetchedISO });
+  }, final);
+  await page.reload();
+  await card(page, "Celeste").getByRole("button", { name: "Celeste", exact: true }).click();
+}
+
+const steamPriceNow = (page: Page, title: string) =>
+  card(page, title).locator("dl > div").filter({ hasText: "Steam price now" }).locator("dd");
+
+test("a Steam price saved as 499 shows as $4.99 in the details", async ({ page }) => {
+  await openSteamGame(page, 499);
+  await expect(steamPriceNow(page, "Celeste")).toHaveText("$4.99");
+});
+
+test("Steam prices the look-up saves after an import show the real amount", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string, args: { appid: number; region?: string }) => {
+          if (command === "get_steam_price_try" && args.region === "jp") {
+            return { price: { 504230: 575, 620: 280 }[args.appid], currency: "JPY" };
+          }
+          if (command.startsWith("plugin:")) return null;
+          throw `${command} is not mocked`;
+        },
+      },
+    });
+  });
+  await openGames(page, { Celeste: {}, "Portal 2": {} });
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.settings.put({ key: "steam.region", value: "jp" });
+    const { getEnrichmentRunner } = await import(/* @vite-ignore */ "/src/state/enrichmentRunner.ts" as string);
+    const games = [
+      { id: "Celeste", identityId: "Celeste", title: "Celeste", appid: 504230 },
+      { id: "Portal 2", identityId: "Portal 2", title: "Portal 2", appid: 620 },
+    ];
+    for (const { id, appid } of games) await db.identities.update(id, { appid });
+    const runner = getEnrichmentRunner();
+    await runner.start(games);
+    while (!runner.getSnapshot().finished) await new Promise((done) => setTimeout(done, 100));
+  });
+  await page.reload();
+  for (const [title, price] of [["Celeste", "¥575"], ["Portal 2", "¥280"]]) {
+    await card(page, title).getByRole("button", { name: title, exact: true }).click();
+    await expect(steamPriceNow(page, title)).toHaveText(price);
+  }
+});
+
+test("Steam price in Edit only fills the field, and Save keeps it", async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command === "get_steam_price_try") return { price: 1.43, currency: "USD" };
+          if (command.startsWith("plugin:")) return null;
+          throw `${command} is not mocked`;
+        },
+      },
+    });
+  });
+  await openGames(page, { "Portal 2": { price: 1.99 } });
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.update("Portal 2", { appid: 620 });
+  });
+  await page.reload();
+
+  const dialog = page.getByRole("dialog", { name: "Edit Portal 2" });
+  const lookUp = async () => {
+    await page.getByRole("button", { name: "Edit Portal 2" }).click();
+    await expect(dialog.getByLabel("Price you paid")).toHaveValue("1.99");
+    await dialog.getByRole("button", { name: "Steam price", exact: true }).click();
+    await expect(dialog.getByRole("status")).toHaveText("Steam price filled in. Press Save to keep it.");
+    await expect(dialog.getByLabel("Price you paid")).toHaveValue("1.43");
+    await expect(dialog.getByRole("combobox", { name: "Currency" })).toHaveValue("USD");
+  };
+
+  await lookUp();
+  expect(await saved(page, "Portal 2")).toEqual(["Backlog", 1.99, 1.99, null]);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(card(page, "Portal 2").getByText("1.99 (no currency)", { exact: true })).toBeVisible();
+  expect(await saved(page, "Portal 2")).toEqual(["Backlog", 1.99, 1.99, null]);
+
+  await lookUp();
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  expect(await saved(page, "Portal 2")).toEqual(["Backlog", 1.43, 1.43, "USD"]);
+});
+
+for (const [mode, theme] of [["Day", "light"], ["Night", "dark"]]) {
+  test(`Library snapshot can be read in ${mode} mode`, async ({ page }) => {
+    await page.addInitScript((theme) => localStorage.setItem("gt.theme", theme), theme);
+    await openSteamGame(page, 499);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const snapshot = page.getByRole("heading", { name: "Library snapshot" }).locator("..");
+    await expect(snapshot).toBeVisible();
+    if (process.env.SNAPSHOT_PICTURE) await snapshot.screenshot({ path: process.env.SNAPSHOT_PICTURE });
+
+    const contrasts = await snapshot.evaluate((box) => {
+      const canvas = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+      /** Paints colours on top of each other, so see-through ones come out as they look. */
+      const paint = (colours: string[]) => {
+        canvas.clearRect(0, 0, 1, 1);
+        for (const colour of colours) {
+          canvas.fillStyle = colour;
+          canvas.fillRect(0, 0, 1, 1);
+        }
+        return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+      };
+      const luminance = (rgb: number[]) => {
+        const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      };
+      return [...box.querySelectorAll("h4, dt, dd")].map((element) => {
+        const backgrounds: string[] = [];
+        for (let at: Element | null = element; at; at = at.parentElement) backgrounds.unshift(getComputedStyle(at).backgroundColor);
+        const back = luminance(paint(backgrounds));
+        const text = luminance(paint([...backgrounds, getComputedStyle(element).color]));
+        return { text: element.textContent, ratio: (Math.max(back, text) + 0.05) / (Math.min(back, text) + 0.05) };
+      });
+    });
+    expect(contrasts.length).toBeGreaterThan(10);
+    expect(contrasts.filter(({ ratio }) => ratio < 4.5)).toEqual([]);
+  });
+}

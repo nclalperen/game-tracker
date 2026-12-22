@@ -38,6 +38,7 @@ import {
   getRecentlyPlayed,
   getSchemaForGame,
 } from "@/desktop/steamBridge";
+import { getSteamRegion, saveForRegion } from "@/state/steamRegion";
 import type {
   SteamAchievementsView,
   SteamAchievementViewItem,
@@ -86,17 +87,24 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
 
   const [priceRow, newsRow, playersRow, schemaRow, ownedRow, recentRow, achievementsRow] = await Promise.all([
     readRow(() => getSteamPriceRow(appid), {
-      wanted: (row) => online && isSteamPriceStale(row),
+      wanted: (row) => online && (isSteamPriceStale(row) || row?.discountPercent == null),
       run: async () => {
-        const fresh = await getPrice(appid);
+        const region = await getSteamRegion();
+        const fresh = await getPrice(appid, region);
         if (!fresh) return;
-        await upsertSteamPriceRow({
-          appid,
-          currency: fresh.currency ?? "USD",
-          initial: fresh.initial ?? fresh.final ?? 0,
-          final: fresh.final ?? fresh.initial ?? 0,
-          discountPercent: fresh.discountPercent ?? 0,
-          lastFetchedISO: fresh.lastFetchedISO ?? now(),
+        await saveForRegion(region, async () => {
+          const saved = await getSteamPriceRow(appid);
+          // Only the discount is missing. An answer with another price is older than the saved one.
+          const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
+          if (!isSteamPriceStale(saved) && !samePrice) return;
+          await upsertSteamPriceRow({
+            appid,
+            currency: fresh.currency ?? "USD",
+            initial: fresh.initial ?? fresh.final ?? 0,
+            final: fresh.final ?? fresh.initial ?? 0,
+            discountPercent: fresh.discountPercent ?? 0,
+            lastFetchedISO: fresh.lastFetchedISO ?? now(),
+          });
         });
       },
     }),
@@ -211,13 +219,13 @@ function loadRecent(steamid: string, appid: number, online: boolean): Promise<St
 
 function toSteamPriceSummary(row: SteamPriceRow | undefined): SteamPriceSummary | null {
   if (!row) return null;
-  const amount = Number(row.final);
-  if (!Number.isFinite(amount)) {
+  const final = Number(row.final);
+  if (!Number.isFinite(final)) {
     return null;
   }
   const currency = (row.currency ?? "").toUpperCase();
   return {
-    amount,
+    amount: final / 100,
     currency,
     discountPercent: Number.isFinite(row.discountPercent) ? row.discountPercent : null,
     lastFetchedISO: row.lastFetchedISO,

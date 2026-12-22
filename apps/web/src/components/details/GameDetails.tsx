@@ -288,8 +288,10 @@ export default function GameDetails({
       <section className="rounded-3xl border border-zinc-200 bg-white p-4 shadow-sm sm:p-6">
         <h3 className="text-sm font-semibold text-zinc-800">Your data</h3>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div className="rounded-2xl border border-emerald-50 bg-emerald-50/80 p-4 shadow-inner">
-            <h4 className="text-xs font-semibold uppercase tracking-wide text-emerald-600">Library snapshot</h4>
+          <div className="rounded-2xl border border-emerald-50 bg-emerald-50/80 p-4 shadow-inner [[data-theme=dark]_&]:border-emerald-900 [[data-theme=dark]_&]:bg-emerald-950/40">
+            <h4 className="text-xs font-semibold uppercase tracking-wide text-emerald-700 [[data-theme=dark]_&]:text-emerald-400">
+              Library snapshot
+            </h4>
             <dl className="mt-3 space-y-2 text-sm text-zinc-600">
               <div className="flex items-center justify-between">
                 <dt>Status</dt>

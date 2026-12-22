@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { db } from "@/db";
+import { STEAM_REGION_CHANGED } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { loadRawg, readCachedRawg } from "./rawgDetails";
 import { loadSteamExtras } from "./steamDetails";
@@ -14,6 +15,12 @@ const memory = new Map<string, { sources: DetailsSources; timestamp: number }>()
 const pendingPrefetch = new Set<string>();
 const reloadListeners = new Set<(id: string | null) => void>();
 let lastOpened: { id: string; time: number } | null = null;
+
+// What is remembered includes the Steam price of the old region.
+window.addEventListener(STEAM_REGION_CHANGED, () => {
+  memory.clear();
+  reloadListeners.forEach((listener) => listener(null));
+});
 
 export class GameNotFoundError extends Error {}
 
