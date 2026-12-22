@@ -15,7 +15,7 @@ function mapLibraryGame(candidate: PlayCandidate, game: LibraryGame): AICandidat
     platform: identity?.platform,
     ttbMainH: candidate.hoursToBeat ?? null,
     criticScore: candidate.criticScore ?? null,
-    price: item.priceTRY ?? null,
+    price: item.price ?? null,
     currencyCode: item.currencyCode ?? null,
     tags: candidate.tags ?? [],
     services: item.services ?? [],

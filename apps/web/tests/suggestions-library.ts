@@ -15,6 +15,9 @@ export type Game = {
   identityId?: string;
   installed?: boolean;
   installPath?: string;
+  price?: number;
+  priceTRY?: number;
+  currencyCode?: string;
 };
 
 export type Rows = Record<string, object[]>;
@@ -69,6 +72,9 @@ export async function openSuggestions(page: Page, games: Game[], extra: Rows = {
       acquiredAt: game.acquiredAt,
       installed: game.installed,
       installPath: game.installPath,
+      price: game.price,
+      priceTRY: game.priceTRY,
+      currencyCode: game.currencyCode,
       playtimeForeverMin: game.playedMinutes,
       lastPlayedAtISO: game.daysAgo == null ? null : new Date(Date.now() - game.daysAgo * 86_400_000).toISOString(),
     })),

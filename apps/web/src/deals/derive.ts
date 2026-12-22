@@ -53,9 +53,11 @@ export function toDealView(
   const criticScore = selectCriticScore(identity);
   const ttbMainH = identity?.ttbMedianMainH ?? library?.ttbMedianMainH ?? null;
 
-  const priceFinal = price?.final ?? wishlist?.final ?? null;
-  const priceInitial = price?.initial ?? wishlist?.initial ?? null;
-  const currency = price?.currency ?? wishlist?.currency ?? null;
+  // The amounts and their currency come from the same record, so a price never borrows another's currency.
+  const offer = price?.final != null ? price : wishlist;
+  const priceFinal = offer?.final ?? null;
+  const priceInitial = offer?.initial ?? null;
+  const currency = offer?.currency ?? null;
   const discountPercentRaw = price?.discountPercent ?? wishlist?.discountPercent ?? null;
   const discountPercent =
     discountPercentRaw != null ? Math.max(0, Math.min(100, discountPercentRaw)) : null;
