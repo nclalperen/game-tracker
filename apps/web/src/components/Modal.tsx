@@ -1,5 +1,9 @@
-﻿import { useEffect } from "react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
 
+/**
+ * A dialog on top of the page. The browser's own <dialog> keeps the focus inside
+ * and makes the page behind it inert; closing it returns the focus.
+ */
 export default function Modal({
   open,
   title,
@@ -9,25 +13,56 @@ export default function Modal({
   open: boolean;
   title: string;
   onClose: () => void;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+    const dialog = ref.current;
+    if (!open || !dialog) return;
+    const opener = document.activeElement;
+    const overflow = document.documentElement.style.overflow;
+    dialog.showModal();
+    document.documentElement.style.overflow = "hidden";
+    return () => {
+      dialog.close();
+      document.documentElement.style.overflow = overflow;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [open]);
 
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/30" onClick={onClose} />
-      <div className="relative z-10 w-[720px] max-w-[95vw] rounded-xl bg-white shadow-2xl border border-zinc-200">
-        <div className="flex items-center justify-between p-4 border-b border-zinc-200">
-          <h3 className="text-lg font-semibold">{title}</h3>
-          <button className="btn-ghost" onClick={onClose}>Close</button>
-        </div>
+    <dialog
+      ref={ref}
+      className="modal"
+      aria-labelledby={titleId}
+      onCancel={(event) => {
+        // A file picker inside the dialog also sends "cancel".
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
+      }}
+      onClose={(event) => {
+        // Chrome closes the dialog on a second Escape without sending "cancel".
+        if (event.target === event.currentTarget && !event.currentTarget.open) onClose();
+      }}
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <div className="modal__panel">
+        <header className="flex items-center justify-between gap-4 border-b border-[color:var(--color-border)] p-4">
+          <h2 id={titleId} className="min-w-0 text-lg font-semibold">
+            {title}
+          </h2>
+          <button type="button" className="btn-ghost" onClick={onClose}>
+            Close
+          </button>
+        </header>
         <div className="p-4">{children}</div>
       </div>
-    </div>
+    </dialog>
   );
 }

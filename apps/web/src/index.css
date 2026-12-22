@@ -3,8 +3,6 @@
 @tailwind utilities;
 
 :root {
-  /* Fixed card width for large layouts; small screens get a clamped width to avoid overflow. */
-  --card-w: 420px;
   --color-bg: #f4f4f5;
   --color-surface: #ffffff;
   --color-surface-subtle: #f9fafb;
@@ -29,22 +27,81 @@
   --color-link-hover: #34d399;
 }
 
-@media (max-width: 520px) {
-  :root {
-    --card-w: min(420px, calc(100vw - 2rem));
-  }
-}
-
-.cards-grid {
+/* Filters share the row while there is room for a usable field, then wrap. */
+.library-toolbar {
   display: grid;
   gap: 0.75rem;
-  grid-template-columns: repeat(auto-fill, minmax(var(--card-w, 420px), var(--card-w, 420px)));
-  justify-content: center;
+  grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr));
 }
 
-.library-card {
-  width: var(--card-w, 420px);
-  max-width: 100%;
+/* The title button covers the whole card, so a click anywhere opens the game. */
+.game-card__open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.game-card__open:focus-visible {
+  outline: none;
+}
+.game-card__open:focus-visible::after {
+  border-radius: 0.75rem;
+  outline: 3px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.library-table__head {
+  background: var(--color-surface);
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.details-section {
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  padding: 1rem;
+  font-size: 0.875rem;
+}
+.details-section h3 {
+  font-weight: 600;
+}
+
+.modal {
+  width: min(45rem, calc(100vw - 1.5rem));
+  max-width: none;
+  max-height: calc(100dvh - 1.5rem);
+  margin: auto;
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--color-border);
+  border-radius: 0.75rem;
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.modal::backdrop {
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.skip-link {
+  position: absolute;
+  left: 1rem;
+  top: -4rem;
+  z-index: 70;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  background: var(--color-text);
+  color: var(--color-bg);
+}
+.skip-link:focus {
+  top: 0.5rem;
+  color: var(--color-bg);
+}
+
+.app-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  padding: 0 0.5rem;
 }
 
 .badge {
@@ -161,37 +218,6 @@
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid var(--color-border);
   text-align: left;
-}
-
-.drawer {
-  position: fixed;
-  top: 0;
-  right: 0;
-  height: 100vh;
-  width: 380px;
-  max-width: 90vw;
-  background: var(--color-surface);
-  box-shadow: 0 0 30px rgba(0, 0, 0, 0.15);
-  border-left: 1px solid var(--color-border);
-  padding: 1rem;
-  overflow: auto;
-}
-
-[data-theme="dark"] .drawer {
-  background: var(--color-surface);
-  border-color: var(--color-border);
-  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.6);
-}
-
-.drawer-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 0.5rem;
-}
-
-.drawer-title {
-  font-weight: 600;
 }
 
 .gt-hud-root {
