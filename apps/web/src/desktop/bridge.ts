@@ -39,6 +39,12 @@ export async function fetchOpenCriticScore(title: string): Promise<number | null
   return res ?? null;
 }
 
+/** Shows the Windows save window. Returns the file's name once it is written and checked, or null if the user closes it. */
+export async function saveBackupWithDialog(suggestedName: string, contents: string): Promise<string | null> {
+  if (!isTauri) throw new Error("Desktop-only: the browser has its own save dialog.");
+  return await call<string | null>("save_backup_cmd", { suggestedName, contents });
+}
+
 export type DiagnosticsPayload = {
   logs: unknown[];
   digests: unknown[];

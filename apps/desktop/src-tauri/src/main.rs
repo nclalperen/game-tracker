@@ -2,6 +2,7 @@
 
 mod commands;
 mod ally;
+mod backup;
 mod steam;
 mod error;
 mod hltb;
@@ -52,6 +53,7 @@ fn main() {
       commands::ally_chat_cmd,
       commands::ollama_status,
       commands::pack_diagnostics_cmd,
+      backup::save_backup_cmd,
       links::open_link_cmd,
       secrets::secrets_status,
       secrets::secrets_set,
