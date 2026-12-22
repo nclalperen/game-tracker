@@ -3,20 +3,23 @@ import { db } from "@/db";
 import { STEAM_REGION_CHANGED } from "@/state/steamRegion";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { loadRawg, readCachedRawg } from "./rawgDetails";
-import { loadSteamExtras } from "./steamDetails";
+import { loadSteamExtras, loadSteamPrice, type SteamExtrasButPrice } from "./steamDetails";
 import { buildViewModel, type DetailsSources, type VendorFlags } from "./viewModel";
-import type { GameDetailsData } from "./types";
+import type { GameDetailsData, SteamPriceSummary } from "./types";
+
+/** The Steam price is kept apart: it is read again each time, while the rest is remembered. */
+type SourcesButPrice = Omit<DetailsSources, "steam"> & { steam: SteamExtrasButPrice };
 
 const MEMORY_CACHE_MAX = 20;
 const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
 const PREFETCH_COOLDOWN_MS = 3000;
 
-const memory = new Map<string, { sources: DetailsSources; timestamp: number }>();
+const memory = new Map<string, { sources: SourcesButPrice; timestamp: number }>();
 const pendingPrefetch = new Set<string>();
 const reloadListeners = new Set<(id: string | null) => void>();
 let lastOpened: { id: string; time: number } | null = null;
 
-// What is remembered includes the Steam price of the old region.
+// Open details show the Steam price of the old region.
 window.addEventListener(STEAM_REGION_CHANGED, () => {
   memory.clear();
   reloadListeners.forEach((listener) => listener(null));
@@ -24,14 +27,14 @@ window.addEventListener(STEAM_REGION_CHANGED, () => {
 
 export class GameNotFoundError extends Error {}
 
-function remember(id: string, sources: DetailsSources) {
+function remember(id: string, sources: SourcesButPrice) {
   memory.delete(id);
   memory.set(id, { sources, timestamp: Date.now() });
   const oldest = memory.keys().next().value;
   if (memory.size > MEMORY_CACHE_MAX && oldest) memory.delete(oldest);
 }
 
-function recall(id: string): DetailsSources | undefined {
+function recall(id: string): SourcesButPrice | undefined {
   const entry = memory.get(id);
   if (!entry) return undefined;
   if (Date.now() - entry.timestamp > MEMORY_CACHE_TTL_MS) {
@@ -42,7 +45,7 @@ function recall(id: string): DetailsSources | undefined {
 }
 
 /** Everything saved on this device for one game. No network, so it works offline and without keys. */
-async function loadLocal(identityId: string): Promise<DetailsSources> {
+async function loadLocal(identityId: string): Promise<SourcesButPrice> {
   const identity = await db.identities.get(identityId);
   if (!identity) throw new GameNotFoundError("This game is no longer in your library.");
   const [libraryItems, rawg, steam] = await Promise.all([
@@ -92,7 +95,7 @@ export type GameDetailsState =
   | { status: "ready"; data: GameDetailsData }
   | { status: "error"; notFound: boolean };
 
-type LoadState = { id: string; sources?: DetailsSources; error?: unknown };
+type LoadState = { id: string; sources?: SourcesButPrice; error?: unknown };
 
 /**
  * Shows local data as soon as it is read, then adds RAWG and Steam when they answer.
@@ -103,6 +106,7 @@ export function useGameDetails(
   flags: VendorFlags,
 ): { state: GameDetailsState; retry: () => void } {
   const [load, setLoad] = useState<LoadState>({ id: identityId });
+  const [price, setPrice] = useState<{ id: string; value: SteamPriceSummary | null }>({ id: identityId, value: null });
   const [attempt, setAttempt] = useState(0);
   const { rawgEnabled, metacriticEnabled } = flags;
 
@@ -118,19 +122,22 @@ export function useGameDetails(
 
   useEffect(() => {
     let cancelled = false;
-    const known = recall(identityId);
-    if (known) {
-      setLoad({ id: identityId, sources: known });
-      return;
-    }
+    const showPrice = async (refresh: boolean | "outdated") => {
+      const value = await loadSteamPrice(identityId, { refresh });
+      if (!cancelled) setPrice({ id: identityId, value });
+    };
+    const showSavedPrice = () => void showPrice(false).catch(() => undefined);
+    window.addEventListener("gt:wishlist-updated", showSavedPrice);
 
     async function run() {
-      let sources = await loadLocal(identityId);
-      const publish = (patch: Partial<DetailsSources>) => {
+      const known = recall(identityId);
+      let [sources] = await Promise.all([known ?? loadLocal(identityId), showPrice(false)]);
+      const publish = (patch: Partial<SourcesButPrice>) => {
         sources = { ...sources, ...patch };
         if (!cancelled) setLoad({ id: identityId, sources });
       };
       publish({});
+      if (known) return void (await showPrice("outdated").catch(() => undefined));
 
       const [rawgResult] = await Promise.all([
         rawgEnabled ? loadRawg(sources.identity, { media: true }) : undefined,
@@ -138,6 +145,7 @@ export function useGameDetails(
           (steam) => publish({ steam }),
           () => undefined,
         ),
+        showPrice(true).catch(() => undefined),
       ]);
       if (!rawgResult) return;
       publish({ rawg: rawgResult.rawg, rawgStatus: rawgResult.status });
@@ -152,6 +160,7 @@ export function useGameDetails(
     });
     return () => {
       cancelled = true;
+      window.removeEventListener("gt:wishlist-updated", showSavedPrice);
     };
   }, [identityId, rawgEnabled, attempt]);
 
@@ -159,8 +168,9 @@ export function useGameDetails(
     if (load.id !== identityId) return { status: "loading" };
     if (load.error) return { status: "error", notFound: load.error instanceof GameNotFoundError };
     if (!load.sources) return { status: "loading" };
-    return { status: "ready", data: buildViewModel(load.sources, { rawgEnabled, metacriticEnabled }) };
-  }, [load, identityId, rawgEnabled, metacriticEnabled]);
+    const steam = { ...load.sources.steam, price: price.id === identityId ? price.value : null };
+    return { status: "ready", data: buildViewModel({ ...load.sources, steam }, { rawgEnabled, metacriticEnabled }) };
+  }, [load, price, identityId, rawgEnabled, metacriticEnabled]);
 
   const retry = () => {
     memory.delete(identityId);

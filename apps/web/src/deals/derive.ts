@@ -1,4 +1,4 @@
-import { db, WISHLIST_SOURCE_STEAM, type DealView, type SteamPriceRow, type WishlistItem } from "@/db";
+import { db, isSteamPriceStale, WISHLIST_SOURCE_STEAM, type DealView, type SteamPriceRow, type WishlistItem } from "@/db";
 import type { Identity, LibraryItem } from "@tracker/core";
 import { computeDealScore, typicalValuePerHour } from "@tracker/core";
 
@@ -43,13 +43,40 @@ type Offer = Pick<SteamPriceRow | WishlistItem, "currency" | "initial" | "final"
   saleEndISO?: string | null;
 };
 
+/** What is saved on this device about the Steam price of one game. */
+export type SavedPrices = {
+  price?: SteamPriceRow | null;
+  wishlists: WishlistItem[];
+  inLibrary: boolean;
+};
+
 /**
- * The newest amounts that are still true. Once a sale is over, everything fetched before its end is
- * out of date. The amounts and their currency come from one record, so a price never borrows another's.
+ * An old price of a game nobody has or wished for back then, such as one deleted from the library.
+ * Nothing updates it any more. A wish without a date never counts as "back then". A price without
+ * a date has no known age, so a wish is enough to keep it.
  */
-function currentOffer(offers: Offer[]): Offer | null {
+function isLeftover({ price, wishlists, inLibrary }: SavedPrices): boolean {
+  if (!price || inLibrary || !isSteamPriceStale(price)) return false;
+  const fetched = timeOf(price.lastFetchedISO);
+  return !wishlists.some((item) => {
+    const added = timeOf(item.addedAtISO);
+    return !fetched || (added > 0 && added <= fetched);
+  });
+}
+
+/**
+ * The Steam price every page shows: the newest amounts that are still true. Once a sale is over,
+ * everything fetched before its end is out of date, and a leftover price never counts.
+ * The amounts and their currency come from one record, so a price never borrows another's.
+ */
+export function currentOffer(saved: SavedPrices): Offer | null {
+  const { price, wishlists } = saved;
   const now = Date.now();
-  const ends = offers.map((offer) => timeOf(offer.saleEndISO));
+  // A sale end saved with the Steam price is only about that price: the wishlist may know better by now.
+  const priceEnd = timeOf(price?.saleEndISO);
+  const priceOver = priceEnd <= now && timeOf(price?.lastFetchedISO) < priceEnd;
+  const offers: Offer[] = price && !priceOver && !isLeftover(saved) ? [price, ...wishlists] : wishlists;
+  const ends = wishlists.map((item) => timeOf(item.saleEndISO));
   const lastEnd = Math.max(0, ...ends.filter((end) => end <= now));
   const valid = offers
     .filter((offer) => timeOf(offer.lastFetchedISO) >= lastEnd)
@@ -59,7 +86,7 @@ function currentOffer(offers: Offer[]): Offer | null {
   // The import look-up saves a price without its discount. A record with the same price may know it.
   const same = valid.filter((offer) => offer.final === best.final && offer.currency === best.currency);
   const discountPercent = best.discountPercent ?? same.find((offer) => offer.discountPercent != null)?.discountPercent ?? null;
-  const running = [best, ...valid].find((offer) => timeOf(offer.saleEndISO) > now);
+  const running = [best, ...valid.filter((offer) => offer !== price)].find((offer) => timeOf(offer.saleEndISO) > now);
   return { ...best, discountPercent, saleEndISO: discountPercent === 0 ? null : (running?.saleEndISO ?? null) };
 }
 
@@ -80,25 +107,28 @@ export function toDealView(
   library: LibraryItem | null | undefined,
   price: SteamPriceRow | null | undefined,
   /** One entry, or all entries of the game with the one to name it after first. */
-  wishlists?: WishlistItem | WishlistItem[] | null,
+  wishlist: WishlistItem | WishlistItem[] | null | undefined,
+  /** Entries just taken off the wishlist. They still give the game its name. */
+  removed: WishlistItem[] = [],
 ): DealView {
-  const wishlistEntries = [wishlists ?? []].flat();
-  const wishlist = wishlistEntries[0];
+  const wishlists = [wishlist ?? []].flat();
   const appid =
-    wishlist?.appid ??
+    wishlists[0]?.appid ??
+    removed[0]?.appid ??
     identity?.appid ??
     price?.appid ??
     0;
 
   const title =
-    wishlist?.title ??
+    wishlists[0]?.title ??
+    removed[0]?.title ??
     identity?.title ??
     `App ${appid}`;
 
   const criticScore = selectCriticScore(identity);
   const ttbMainH = identity?.ttbMedianMainH ?? library?.ttbMedianMainH ?? null;
 
-  const offer = currentOffer(price ? [price, ...wishlistEntries] : wishlistEntries);
+  const offer = currentOffer({ price, wishlists, inLibrary: Boolean(library) });
   const priceFinal = offer?.final ?? null;
   const priceInitial = offer?.initial ?? null;
   const currency = offer?.currency ?? null;
@@ -121,9 +151,10 @@ export function toDealView(
     priceFinal,
     priceInitial,
     discountPercent,
+    priceFetchedISO: offer?.final != null && offer.currency && timeOf(offer.lastFetchedISO) ? offer.lastFetchedISO : null,
     saleEndISO,
     valuePerHour,
-    wishlist: Boolean(wishlist),
+    wishlist: wishlists.length > 0,
   };
   return { ...view, dealScore: scoreDeal(view, null) };
 }
@@ -155,63 +186,61 @@ export function scoreDealsTogether(views: DealView[]): DealView[] {
   }));
 }
 
-export async function getDealView(appid: number): Promise<DealView | null> {
-  const [wishlists, price, identity] = await Promise.all([
-    db.wishlists.where("appid").equals(appid).toArray(),
-    db.steamPrices.get(appid),
-    db.identities.where("appid").equals(appid).first(),
+type SavedGame = {
+  identity: Identity | null;
+  library: LibraryItem | null;
+  price: SteamPriceRow | null;
+  wishlists: WishlistItem[];
+};
+
+/** What is saved about these games. A game counts as owned when any of its records is in the library. */
+async function loadSavedGames(appIds: number[]): Promise<Map<number, SavedGame>> {
+  const [identities, prices, wishlists] = await Promise.all([
+    db.identities.where("appid").anyOf(appIds).toArray(),
+    db.steamPrices.where("appid").anyOf(appIds).toArray(),
+    db.wishlists.where("appid").anyOf(appIds).toArray(),
   ]);
-  let library: LibraryItem | null = null;
-  if (identity) {
-    library =
-      (await db.library.where("identityId").equals(identity.id).first()) ?? null;
+  const copies = await db.library.where("identityId").anyOf(identities.map((identity) => identity.id)).toArray();
+  const libraryByIdentityId = new Map(copies.map((row) => [row.identityId, row]));
+  const priceByAppId = new Map(prices.map((row) => [row.appid, row]));
+  const wishlistByAppId = groupWishlist(wishlists);
+
+  const identityByAppId = new Map<number, Identity>();
+  for (const identity of identities) {
+    const known = identityByAppId.get(identity.appid!);
+    if (known && libraryByIdentityId.has(known.id) && !libraryByIdentityId.has(identity.id)) continue;
+    identityByAppId.set(identity.appid!, identity);
   }
-  if (!wishlists.length && !price && !identity) {
-    return null;
-  }
-  return toDealView(identity ?? null, library, price ?? null, groupWishlist(wishlists).get(appid));
+
+  return new Map(
+    appIds.map((appid) => {
+      const identity = identityByAppId.get(appid) ?? null;
+      const library = identity ? (libraryByIdentityId.get(identity.id) ?? null) : null;
+      return [appid, { identity, library, price: priceByAppId.get(appid) ?? null, wishlists: wishlistByAppId.get(appid) ?? [] }];
+    }),
+  );
 }
 
-export async function listDealViews(): Promise<DealView[]> {
-  const wishlists = await db.wishlists.toArray();
-  if (!wishlists.length) {
-    return [];
+/** What `currentOffer` needs to know about one game. */
+export async function loadSavedPrices(appid: number): Promise<SavedPrices> {
+  const { library, price, wishlists } = (await loadSavedGames([appid])).get(appid)!;
+  return { price, wishlists, inLibrary: Boolean(library) };
+}
+
+export async function getDealView(appid: number, removed: WishlistItem[] = []): Promise<DealView | null> {
+  const { identity, library, price, wishlists } = (await loadSavedGames([appid])).get(appid)!;
+  if (!wishlists.length && !price && !identity && !removed.length) {
+    return null;
   }
+  return toDealView(identity, library, price, wishlists, removed);
+}
 
-  const appIds = Array.from(new Set(wishlists.map((item) => item.appid)));
-  const identities = appIds.length
-    ? await db.identities.where("appid").anyOf(appIds).toArray()
-    : [];
-  const identityByAppId = new Map<number, Identity>();
-  identities.forEach((identity) => {
-    if (identity.appid != null) {
-      identityByAppId.set(identity.appid, identity);
-    }
-  });
-
-  const identityIds = identities.map((identity) => identity.id);
-  const libraryRows = identityIds.length
-    ? await db.library.where("identityId").anyOf(identityIds).toArray()
-    : [];
-  const libraryByIdentityId = new Map<string, LibraryItem>();
-  libraryRows.forEach((row) => {
-    libraryByIdentityId.set(row.identityId, row);
-  });
-
-  const priceRows = appIds.length
-    ? await db.steamPrices.where("appid").anyOf(appIds).toArray()
-    : [];
-  const priceByAppId = new Map<number, SteamPriceRow>();
-  priceRows.forEach((row) => {
-    priceByAppId.set(row.appid, row);
-  });
-
+/** Every game on the wishlist, best deal first. */
+export async function listDealViews(): Promise<DealView[]> {
+  const appIds = new Set((await db.wishlists.toArray()).map((item) => item.appid));
+  const games = await loadSavedGames([...appIds]);
   const views = scoreDealsTogether(
-    Array.from(groupWishlist(wishlists), ([appid, entries]) => {
-      const identity = identityByAppId.get(appid) ?? null;
-      const library = identity ? libraryByIdentityId.get(identity.id) ?? null : null;
-      return toDealView(identity, library, priceByAppId.get(appid) ?? null, entries);
-    }),
+    Array.from(games.values(), ({ identity, library, price, wishlists }) => toDealView(identity, library, price, wishlists)),
   );
   views.sort((a, b) => b.dealScore - a.dealScore);
   return views;

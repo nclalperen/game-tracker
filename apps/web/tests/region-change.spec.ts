@@ -140,13 +140,13 @@ test("a region change takes the old prices off the wishlist and Deals, and keeps
     library: [{ id: "own", identityId: "own", status: "Backlog", price: 2.37, currencyCode: "USD" }],
     steamPrices: [steamPrice("tr")],
     wishlists: [
+      { ...amounts, appid: 10, title: "From Deals", source: "user", addedAtISO: now, saleEndISO: null, notes: null, priority: null },
       { ...amounts, appid: 20, title: "From a sync", source: "steam", addedAtISO: now, saleEndISO: now, notes: "mine", priority: 1 },
     ],
   });
   await page.goto("/deals");
   const deal = page.getByRole("article").filter({ hasText: "From Deals" });
   await expect(deal).toContainText("2.37");
-  await deal.getByRole("button", { name: "Wishlist", exact: true }).click();
   await expect(deal.getByRole("button", { name: "Wishlisted" })).toBeVisible();
   await page.goto("/wishlist");
   await expect(page.getByRole("cell", { name: /2\.37/ })).toHaveCount(2);
