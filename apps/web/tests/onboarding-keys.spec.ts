@@ -123,6 +123,9 @@ async function mockDesktop(page: Page, keys: DesktopKeys = {}, options: DesktopO
       ollama_status: () => ollama ?? { running: false, models: [], model: null },
       ally_write_export: ({ contents }) => contents.length,
       ally_chat_cmd: () => "Finish Hades.",
+      hltb_search: () => {
+        throw { code: "source_refused", provider: "hltb", message: "HowLongToBeat refused the request." };
+      },
       pack_diagnostics_cmd: () => "/tmp/diagnostics.zip",
       steam_get_profile: () => {
         throw `HTTP error: error sending request for url (https://api.steampowered.com/y?key=${store.steam})`;
@@ -282,6 +285,87 @@ test("the AI page updates its copy of the library and answers a question", async
   await page.getByLabel("Try a question").fill("What should I play?");
   await page.getByRole("button", { name: "Ask" }).click();
   await expect(page.getByText("Finish Hades.")).toBeVisible();
+});
+
+/** Three games: one with a typed play time, two that no built-in list knows. */
+async function addGames(page: Page) {
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const games = [
+      { id: "typed", title: "Portal 2", ttbMedianMainH: 99, ttbSource: "manual" },
+      { id: "unknown-1", title: "Zzyx Nowhere One" },
+      { id: "unknown-2", title: "Zzyx Nowhere Two" },
+    ];
+    await db.identities.bulkPut(games.map((game) => ({ platform: "PC", ...game })));
+    await db.library.bulkPut(
+      games.map(({ id, ttbMedianMainH }) => ({ id, identityId: id, status: "Backlog", ttbMedianMainH })),
+    );
+  });
+}
+
+const playTimes = (page: Page) =>
+  page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const [library, identities] = await Promise.all([db.library.toArray(), db.identities.toArray()]);
+    return [...library, ...identities].map((row: any) => [row.id, row.ttbMedianMainH ?? null]);
+  });
+
+const UNCHANGED = [
+  ["typed", 99],
+  ["unknown-1", null],
+  ["unknown-2", null],
+];
+
+/** Look up every game the way an import does. Returns what finished and every note on the way. */
+async function lookUpAll(page: Page): Promise<{ finished: string[]; notes: string }> {
+  return page.evaluate(async () => {
+    const { getEnrichmentRunner } = await import(/* @vite-ignore */ "/src/state/enrichmentRunner.ts" as string);
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const runner = getEnrichmentRunner();
+    const notes = new Set<string>();
+    runner.subscribe(() => runner.getSnapshot().queue.forEach(({ message }: any) => message && notes.add(message)));
+    const games = await db.identities.toArray();
+    await runner.start(games.map(({ id, title }: any) => ({ id, identityId: id, title })));
+    while (!runner.getSnapshot().finished) await new Promise((done) => setTimeout(done, 100));
+    return { finished: runner.getSnapshot().recent.map(({ id }: any) => id).sort(), notes: [...notes].join("\n") };
+  });
+}
+
+test("when HowLongToBeat refuses, it is asked once and every game still finishes", async ({ page }) => {
+  await mockDesktop(page);
+  await page.goto("/settings#sources");
+  await addGames(page);
+  const { finished, notes } = await lookUpAll(page);
+  expect(finished).toEqual(["typed", "unknown-1", "unknown-2"]);
+  expect(notes).toContain("Queued for fallback sources.");
+  expect(notes).not.toContain("refused");
+  expect(await callsTo(page, "hltb_search")).toHaveLength(1);
+  expect(await playTimes(page)).toEqual([...UNCHANGED, ...UNCHANGED]);
+});
+
+test("a source that is switched off is not asked", async ({ page }) => {
+  await mockDesktop(page);
+  await page.goto("/settings#sources");
+  await addGames(page);
+  await page.getByRole("checkbox", { name: "HowLongToBeat" }).uncheck();
+  await lookUpAll(page);
+  expect(await callsTo(page, "hltb_search")).toEqual([]);
+});
+
+test("updating every play time keeps the ones the user typed", async ({ page }) => {
+  await page.goto("/settings#sources");
+  await addGames(page);
+  await page.evaluate(async () => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await db.identities.put({ id: "listed", title: "Portal 2", platform: "PC" });
+    await db.library.put({ id: "listed", identityId: "listed", status: "Backlog" });
+  });
+  await page.getByRole("checkbox", { name: "HowLongToBeat" }).check();
+  await page.getByRole("button", { name: "Update play times" }).click();
+  await expect(page.getByText("Finished. Updated play times for 1 game.")).toBeVisible();
+  const times = Object.fromEntries(await playTimes(page));
+  expect(times.typed).toBe(99);
+  expect(times.listed).toBeGreaterThan(0);
 });
 
 test("deleting everything on desktop also clears the saved keys", async ({ page }) => {

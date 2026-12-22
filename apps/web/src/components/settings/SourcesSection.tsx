@@ -28,7 +28,7 @@ async function updatePlayTimes(onProgress: Progress): Promise<number> {
     onProgress(index + 1, rows.length);
     try {
       const identity = await db.identities.get(row.identityId);
-      if (!identity?.title) continue;
+      if (!identity?.title || identity.ttbSource === "manual") continue;
       const hours = await lookupLocalHLTB(identity.title, identity.platform ?? undefined);
       if (hours == null) continue;
       await db.library.update(row.id, { ttbMedianMainH: hours });
@@ -124,7 +124,7 @@ function SourcesCard({ openCritic, setOpenCritic }: { openCritic: boolean; setOp
       />
       <CheckRow
         label="HowLongToBeat"
-        description="How long games take to finish. Live lookups need the desktop app; a built-in list works everywhere."
+        description="How long games take to finish, from a list built into the app. The desktop app also tries the website, which may refuse."
         checked={flags.hltb}
         disabled={changing === "hltb"}
         onChange={(on) => toggle("hltb", on)}

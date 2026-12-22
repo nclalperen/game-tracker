@@ -1,6 +1,7 @@
 import { cleanSearchTitle } from "@tracker/core";
 import { isTauri, fetchHLTB } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
+import { isSourceRefused } from "@/utils/sourceErrors";
 import { useVendorFlag, isVendorEnabled } from "@/state/vendorFlags";
 
 export function useHLTB() {
@@ -31,7 +32,7 @@ export function useHLTB() {
           source: res.source,
         };
       } catch (err) {
-        console.error(err);
+        if (!isSourceRefused(err)) console.error(err);
         return { mainMedianHours: null, source: "html" };
       }
     }
