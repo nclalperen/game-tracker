@@ -1,12 +1,14 @@
 import { expect, test, type Page } from "@playwright/test";
 import { dumpStores } from "./data-helpers";
 
-type Options = { openCriticKey?: boolean };
+type FullPrice = { currency: string; initial: number; final_: number; discount_percent: number };
+
+type Options = { openCriticKey?: boolean; fullPrice?: FullPrice };
 
 /** Stand in for the desktop side: every Steam price is 59.99 USD, and OpenCritic refuses its key. */
-async function mockDesktop(page: Page, { openCriticKey = false }: Options = {}) {
+async function mockDesktop(page: Page, { openCriticKey = false, fullPrice }: Options = {}) {
   await page.route("https://api.rawg.io/**", (route) => route.fulfill({ status: 401, json: {} }));
-  await page.addInitScript((openCriticKey) => {
+  await page.addInitScript(([openCriticKey, fullPrice]) => {
     const calls: string[] = [];
     const key = (set: boolean) => ({ set, hint: null, source: set ? "store" : null });
     const commands: Record<string, () => unknown> = {
@@ -16,6 +18,10 @@ async function mockDesktop(page: Page, { openCriticKey = false }: Options = {}) 
       },
       sessions_supported_cmd: () => false,
       get_steam_price_try: () => ({ price: 59.99, currency: "USD" }),
+      steam_get_price: () => {
+        if (!fullPrice) throw "Steam did not answer";
+        return fullPrice;
+      },
       hltb_search: () => {
         throw { code: "source_refused", provider: "hltb", message: "HowLongToBeat refused the request." };
       },
@@ -40,7 +46,7 @@ async function mockDesktop(page: Page, { openCriticKey = false }: Options = {}) 
         },
       },
     });
-  }, openCriticKey);
+  }, [openCriticKey, fullPrice] as const);
 }
 
 const timesAsked = (page: Page, name: string) =>
@@ -117,11 +123,11 @@ test("a look-up after an import keeps the price you paid and counts Steam prices
     "old-row": [59.99, 59.99, "USD"],
   });
   expect(await steamPrices(page)).toEqual({
-    10: [5999, 5999, 0, "USD"],
-    20: [5999, 5999, 0, "USD"],
+    10: [null, 5999, null, "USD"],
+    20: [null, 5999, null, "USD"],
     30: [999, 499, 50, "USD"],
-    40: [5999, 5999, 0, "USD"],
-    50: [5999, 5999, 0, "USD"],
+    40: [null, 5999, null, "USD"],
+    50: [null, 5999, null, "USD"],
   });
 });
 
@@ -145,11 +151,58 @@ test("Update Steam prices keeps the price you paid and stores today's price in c
     "not-on-steam": [null, null, null],
   });
   expect(await steamPrices(page)).toEqual({
-    10: [5999, 5999, 0, "USD"],
-    20: [5999, 5999, 0, "USD"],
+    10: [null, 5999, null, "USD"],
+    20: [null, 5999, null, "USD"],
     30: [11998, 5999, 50, "USD"],
   });
 });
+
+const SALE = { currency: "USD", initial: 23996, final_: 5999, discount_percent: 75 };
+
+const dealDiscount = (page: Page, appid: number) =>
+  page.evaluate(async (appid) => {
+    const { getDealView } = await import(/* @vite-ignore */ "/src/deals/derive.ts" as string);
+    return (await getDealView(appid)).discountPercent;
+  }, appid);
+
+test("Update Steam prices stores the real discount, also over a row that says there is none", async ({ page }) => {
+  await mockDesktop(page, { fullPrice: SALE });
+  await page.goto("/settings#sources");
+  await addGames(page, [{ id: "full-price", appid: 10 }, { id: "no-sale", appid: 20 }]);
+  await storeSteamPrice(page, { appid: 10, initial: 23996, final: 23996, discountPercent: 0 });
+  await storeSteamPrice(page, { appid: 20, initial: 5999, final: 5999, discountPercent: 0 });
+  await updateButton(page, "Steam prices").click();
+  await expect(page.getByText("Finished. Updated prices for 2 games.")).toBeVisible();
+
+  const sale = [23996, 5999, 75, "USD"];
+  expect(await steamPrices(page)).toEqual({ 10: sale, 20: sale });
+  expect(await dealDiscount(page, 10)).toBe(75);
+});
+
+for (const [answer, fullPrice, row] of [
+  ["the same price", SALE, [23996, 5999, 75, "USD"]],
+  ["another region's price", { ...SALE, currency: "JPY" }, [null, 5999, null, "USD"]],
+  ["an older price", { ...SALE, final_: 23996, discount_percent: 0 }, [null, 5999, null, "USD"]],
+] as const) {
+  test(`after a look-up the details ask for the discount and get ${answer}`, async ({ page }) => {
+    await mockDesktop(page, { fullPrice });
+    await page.goto("/settings#sources");
+    await addGames(page, [{ id: "sale", appid: 10 }]);
+    await lookUpAll(page);
+    expect(await steamPrices(page)).toEqual({ 10: [null, 5999, null, "USD"] });
+    expect(await dealDiscount(page, 10)).toBeNull();
+
+    await page.goto("/");
+    const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere sale" });
+    await card.getByRole("button", { name: "Zzyx Nowhere sale", exact: true }).click();
+    const now = card.locator("dl > div").filter({ hasText: "Steam price now" });
+    await expect(now.locator("dd")).toHaveText("$59.99");
+    await expect.poll(() => timesAsked(page, "steam_get_price")).toBeGreaterThan(0);
+    await page.waitForTimeout(300); // Time to store an answer that should have been left out.
+    await expect.poll(() => steamPrices(page)).toEqual({ 10: row });
+    expect(await dealDiscount(page, 10)).toBe(row[2]);
+  });
+}
 
 const THREE_GAMES = [{ id: "one" }, { id: "two" }, { id: "three" }];
 

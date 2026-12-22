@@ -86,10 +86,14 @@ export async function loadSteamExtras(identity: Identity, opts: { refresh: boole
 
   const [priceRow, newsRow, playersRow, schemaRow, ownedRow, recentRow, achievementsRow] = await Promise.all([
     readRow(() => getSteamPriceRow(appid), {
-      wanted: (row) => online && isSteamPriceStale(row),
+      wanted: (row) => online && (isSteamPriceStale(row) || row?.discountPercent == null),
       run: async () => {
         const fresh = await getPrice(appid);
         if (!fresh) return;
+        const saved = await getSteamPriceRow(appid);
+        // Only the discount is missing. An answer with another price is for another region or older.
+        const samePrice = saved?.final === fresh.final && saved.currency === fresh.currency;
+        if (!isSteamPriceStale(saved) && !samePrice) return;
         await upsertSteamPriceRow({
           appid,
           currency: fresh.currency ?? "USD",

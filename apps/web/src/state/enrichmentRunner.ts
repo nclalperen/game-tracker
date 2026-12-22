@@ -13,6 +13,7 @@ import {
 } from "@/db";
 import { fetchHLTB, fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
 import { lookupLocalHLTB } from "@/data/localDatasets";
+import type { SteamPrice } from "@/desktop/steamBridge";
 import { getKeyStatuses, isMissingKeyError } from "@/state/apiKeys";
 import { isVendorEnabled } from "@/state/vendorFlags";
 import { getOwnPlayTime } from "@/utils/playTime";
@@ -82,17 +83,27 @@ const enum TtbPriority {
   Manual = 4,
 }
 
-/** Store today's Steam price in cents. A discount we already know stays while the price is the same. */
-export async function saveSteamPrice(appid: number, price: number, currency: string): Promise<void> {
+/**
+ * Store today's Steam price in cents. The look-up only knows the final price, so the discount comes
+ * from Steam's full answer or from the stored row, if one has this same price. Otherwise it stays
+ * unknown, and the details ask for it.
+ */
+export async function saveSteamPrice(
+  appid: number,
+  price: number,
+  currency: string,
+  fullAnswer?: SteamPrice | null,
+): Promise<void> {
   const final = Math.round(price * 100);
-  const known = await getSteamPriceRow(appid);
-  const same = known?.final === final && known.currency === currency;
+  const same = [fullAnswer, await getSteamPriceRow(appid)].find(
+    (known) => known?.final === final && known.currency === currency,
+  );
   await upsertSteamPriceRow({
     appid,
     currency,
-    initial: same ? known.initial : final,
+    initial: same?.initial ?? null,
     final,
-    discountPercent: same ? known.discountPercent : 0,
+    discountPercent: same?.discountPercent ?? null,
     lastFetchedISO: new Date().toISOString(),
   });
 }

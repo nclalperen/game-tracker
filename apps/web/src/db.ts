@@ -240,10 +240,11 @@ export type SteamAppRow = {
 export type SteamPriceRow = {
   appid: number;
   currency: string;
-  /** Hundredths, as Steam counts them: 499 is 4.99. */
-  initial: number;
+  /** Hundredths, as Steam counts them: 499 is 4.99. `initial` is null when only the final price is known. */
+  initial: number | null;
   final: number;
-  discountPercent: number;
+  /** Null when unknown. 0 means Steam said there is no sale. */
+  discountPercent: number | null;
   lastFetchedISO: string;
 };
 

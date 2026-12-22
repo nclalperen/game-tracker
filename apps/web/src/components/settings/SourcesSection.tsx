@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { db } from "@/db";
 import { lookupLocalHLTB } from "@/data/localDatasets";
 import { fetchOpenCriticScore, fetchSteamPrice, isTauri } from "@/desktop/bridge";
+import { getPrice } from "@/desktop/steamBridge";
 import { getKeyStatuses, isMissingKeyError, MissingKeyError, useKeyStatuses } from "@/state/apiKeys";
 import {
   fillMissingPrice,
@@ -65,7 +66,8 @@ async function updatePrices(onProgress: Progress): Promise<number> {
     if (!identity?.appid) continue;
     const result = await findSteamPrice(identity.appid, region);
     if (!result) continue;
-    await saveSteamPrice(identity.appid, result.price, result.currency);
+    const fullAnswer = await getPrice(identity.appid).catch(() => null);
+    await saveSteamPrice(identity.appid, result.price, result.currency, fullAnswer);
     await fillMissingPrice(row.id, result.price, result.currency);
     updated++;
   }
