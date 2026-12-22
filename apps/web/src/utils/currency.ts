@@ -1,13 +1,7 @@
-import { normalizeCurrencyCode } from "@tracker/core";
+import { normalizeCurrencyCode, USUAL_CURRENCIES } from "@tracker/core";
 
 /** Shown with their short sign everywhere. "$" stays with the browser, which tells US from other dollars. */
 const SHORT_SIGNS = new Set(["EUR", "GBP", "JPY", "TRY"]);
-
-/** Offered in pickers. Any other ISO 4217 code still displays correctly. */
-const PICKER_CODES = [
-  "USD", "EUR", "GBP", "TRY", "AUD", "BRL", "CAD", "CHF", "CNY", "CZK", "DKK", "HUF", "INR",
-  "JPY", "KRW", "MXN", "NOK", "NZD", "PLN", "RON", "SEK", "UAH", "ZAR",
-];
 
 /** A price for display, such as "€15" or "₺299.90". Without a currency it says so and never guesses one. */
 export function formatMoney(amount: number, currency?: string | null): string {
@@ -35,6 +29,6 @@ export function currencyName(code: string): string {
 
 /** Picker choices, including `current` when it is not one of the usual codes. */
 export function currencyOptions(current?: string | null): Array<{ code: string; label: string }> {
-  const codes = current && !PICKER_CODES.includes(current) ? [current, ...PICKER_CODES] : PICKER_CODES;
+  const codes = current && !USUAL_CURRENCIES.includes(current) ? [current, ...USUAL_CURRENCIES] : USUAL_CURRENCIES;
   return codes.map((code) => ({ code, label: currencyName(code) }));
 }

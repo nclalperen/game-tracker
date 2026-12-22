@@ -38,6 +38,7 @@ import {
   normalizeCurrencyCode,
   normalizeStatus,
   parseAmount,
+  readPrice,
   readPriceCurrency,
   rowsToEntities,
   type CsvTable,
@@ -1640,14 +1641,16 @@ function rowsWithoutStatus(rows: IncomingRow[], map: FieldMap, library: LibraryI
   );
 }
 
+/** A "free" or "gift" needs no currency. */
 function isPriceWithoutCurrency(row: IncomingRow, map: FieldMap): boolean {
-  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  const paid = map.price ? readPrice(row[map.price]) : undefined;
+  if (!paid || paid.isFree) return false;
   return !readPriceCurrency(row, map);
 }
 
-/** True for "$5" or "20 TL", false for a bare number. */
+/** True for "$5", "20 TL" and also "€20 (sale)", which is named but shows that the file has currencies. False for a bare number or "F2P". */
 function hasMarkedPrice(row: IncomingRow, map: FieldMap): boolean {
-  if (!map.price || parseAmount(row[map.price]) == null) return false;
+  if (!map.price || parseAmount(row[map.price]) == null || readPrice(row[map.price])?.isFree) return false;
   return /[\p{L}\p{Sc}]/u.test(String(row[map.price]));
 }
 

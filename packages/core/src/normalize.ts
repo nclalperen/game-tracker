@@ -20,15 +20,196 @@ export function normalizeCurrencyCode(value: unknown): string | null {
   return CURRENCY_SIGNS.get(code) ?? (/^[A-Z]{3}$/.test(code) ? code : null);
 }
 
-const currencyNames = new Intl.DisplayNames("en", { type: "currency", fallback: "none" });
+/** Offered in pickers; any other ISO 4217 code still displays correctly. Only these are read in small letters by an import. */
+export const USUAL_CURRENCIES = [
+  "USD", "EUR", "GBP", "TRY", "AUD", "BRL", "CAD", "CHF", "CNY", "CZK", "DKK", "HUF", "INR",
+  "JPY", "KRW", "MXN", "NOK", "NZD", "PLN", "RON", "SEK", "UAH", "ZAR",
+];
 
-/** The currency written next to an amount, as in "\u20ac12.50", "20 TL" or "USD 5". Null when there is none, or more than one. */
+/** Mapped one by one: dropping every accent would also read the struck-through "D̶o̶n̶e̶". */
+const PLAIN_LETTERS: Record<string, string> = { ı: "i", ğ: "g", ş: "s", ç: "c", ö: "o", ü: "u", â: "a", "’": "'" };
+
+/**
+ * What may differ between a cell and a word of the tables below: capitals, Turkish letters,
+ * the number of spaces, and "-" or "_" between two letters. Any other character stays, so
+ * that a cell with anything beside the word doesn't match.
+ */
+const fold = (text: string): string =>
+  text
+    .normalize("NFC")
+    .toLowerCase()
+    .replace(/i\u0307/g, "i") // "İ" in small letters
+    .replace(/[ığşçöüâ’]/g, (letter) => PLAIN_LETTERS[letter])
+    .replace(/(?<=\p{L})[-_](?=\p{L})/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const byWord = <T extends string>(words: Record<T, string>): Map<string, T> =>
+  new Map(
+    (Object.entries(words) as Array<[T, string]>).flatMap(([meaning, list]) =>
+      list.split(", ").map((word) => [fold(word), meaning] as const),
+    ),
+  );
+
+/** A dash of any length or "n/a" stands for an empty cell. */
+export function isNoValue(text: string): boolean {
+  return /^(?:[-\u2010-\u2015\u2212]+|n\/a)$/i.test(text.trim());
+}
+
+/** Only what stands for one currency. "Ft" is not here, as "ft" is a length. */
+const CURRENCY_WORDS = byWord({
+  EUR: "€, euro, euros",
+  TRY: "₺, TL, lira, Turkish lira, Türk lirası",
+  GBP: "£, pound, pounds, pound sterling, sterling",
+  USD: "US$, US $, US dollar, US dollars",
+  CAD: "C$, CA$, CDN$",
+  AUD: "A$, AU$",
+  NZD: "NZ$",
+  BRL: "R$",
+  MXN: "MX$",
+  PLN: "zł, zl, zloty, złoty",
+  CZK: "Kč",
+  JPY: "yen",
+  CNY: "yuan, RMB",
+  INR: "₹",
+  RUB: "₽",
+  UAH: "₴",
+  KRW: "₩",
+});
+
+/** Signs and words that several currencies share. They don't tell which one is meant. */
+const SHARED_WORDS = byWord({
+  $: "$",
+  "¥": "¥",
+  Dollar: "dollar, dollars",
+  Peso: "peso, pesos",
+  Kron: "kr",
+  Rupee: "Rs",
+  Leu: "lei",
+  Won: "won",
+  Real: "real, reais",
+});
+
+const currencyNames = new Intl.DisplayNames("en", { type: "currency", fallback: "none" });
+/** The codes in use today, without old ones such as "DEM" and "XXX", which means "no currency". */
+const REAL_CODES = new Set((Intl as unknown as { supportedValuesOf(key: "currency"): string[] }).supportedValuesOf("currency"));
+
+/** A currency, or a sign or word that several share. */
+type CurrencyMark = { code: string; shared?: undefined } | { code?: undefined; shared: string };
+
+const signs = new Map<string, string | undefined>();
+
+/** The short sign of a currency, "$" for USD and CAD. Kept, as making a formatter for every row is slow. */
+function shortSign(code: string): string | undefined {
+  if (!signs.has(code)) {
+    const parts = new Intl.NumberFormat("en", { style: "currency", currency: code, currencyDisplay: "narrowSymbol" }).formatToParts(0);
+    signs.set(code, parts.find(({ type }) => type === "currency")?.value);
+  }
+  return signs.get(code);
+}
+
+/** Whether a sign or word that several currencies share can stand for this one: "$" and "dollars" for CAD. */
+function canMean(shared: string, code: string): boolean {
+  if (shared === "$" || shared === "¥") return shortSign(code) === shared;
+  // Accents aside, as in "Icelandic Króna".
+  return (currencyNames.of(code) ?? "").normalize("NFD").replace(/\p{M}/gu, "").includes(shared);
+}
+
+/** What two marks mean together, or null if they contradict each other. */
+function agree(a: CurrencyMark, b: CurrencyMark): CurrencyMark | null {
+  if (a.code && b.code) return a.code === b.code ? a : null;
+  if (a.code) return canMean(b.shared!, a.code) ? a : null;
+  if (b.code) return agree(b, a);
+  if (a.shared === b.shared) return a;
+  const other = a.shared === "$" ? b : b.shared === "$" ? a : null;
+  return other?.shared === "Dollar" || other?.shared === "Peso" ? other : null;
+}
+
+const withoutBrackets = (text: string) => text.trim().replace(/^\(([^()]*)\)$|^\[([^\][]*)\]$/, "$1$2").trim();
+
+/** A text that is one entry of the tables, or a code. "kr." is "kr". */
+function readOneMark(text: string): CurrencyMark | null {
+  const word = text.replace(/(?<=\p{L})\.$/u, "");
+  const code = word === "Ft" ? "HUF" : CURRENCY_WORDS.get(fold(word));
+  if (code) return { code };
+  const capitals = word.toUpperCase();
+  if (USUAL_CURRENCIES.includes(capitals) || REAL_CODES.has(word)) return { code: capitals };
+  const shared = SHARED_WORDS.get(fold(word));
+  return shared ? { shared } : null;
+}
+
+/** A text that is one currency mark, or two that agree: "EUR (€)", "$ CAD". */
+function readMark(text: string): CurrencyMark | null {
+  const whole = readOneMark(withoutBrackets(text));
+  if (whole) return whole;
+  const two = text.trim().match(/^(\S+) ?\((\S+)\)$/) ?? text.trim().match(/^(\S+) (\S+)$/);
+  const [a, b] = two ? [readOneMark(two[1]), readOneMark(two[2])] : [];
+  return a && b ? agree(a, b) : null;
+}
+
+/** The currency that a whole cell stands for: "Euro", "US $", "EUR (€)" or "$ CAD". Null when it says anything else. */
+export function readCurrency(value: unknown): string | null {
+  return readMark(String(value ?? ""))?.code ?? null;
+}
+
+/** Whether what `readPrice` gave as `sign` can stand for this currency. */
+export function isSignOf(sign: string, code: string): boolean {
+  const mark = readMark(sign);
+  return mark != null && agree(mark, { code }) != null;
+}
+
+/**
+ * Thousands in groups of three with one separator, and one, two, or four and more decimals.
+ * An amount that begins with its separator doesn't follow a letter: "Eur.5" is 5.
+ */
+const AMOUNT = [
+  String.raw`[1-9]\d{0,2}(?<gap>[ .,'’\u00a0\u202f])\d{3}(?:\k<gap>\d{3})*(?:(?!\k<gap>)[.,]\d{1,2})?`,
+  String.raw`\d+(?:[.,](?:\d{1,2}|\d{4,}))?`,
+  String.raw`0[.,]\d{3}`,
+  String.raw`(?<![\p{L}.,])[.,]\d{1,2}`,
+].join("|");
+/** One amount and what stands around it. "12.-", "12,-" and "5." are whole amounts. */
+const PRICE = new RegExp(
+  String.raw`^(?<before>[^\d.,]*?(?:\p{L}\.)?)\s*(?<amount>${AMOUNT})(?:[.,]\s?[-–—]{1,2}|[.,](?=\s|$))?\s*(?<after>\D*)$`,
+  "u",
+);
+
+const FREE_WORDS = new Set(["free", "free to play", "F2P", "gift", "gifted", "ücretsiz", "bedava", "hediye"].map(fold));
+
+export type PriceRead = {
+  amount: number;
+  /** The currency at the amount, if it is clear. */
+  currency?: string;
+  /** A sign or word at the amount that several currencies share, such as "$" or "kr". */
+  sign?: string;
+  /** The price is a word such as "free" or "gift", which needs no currency. */
+  isFree?: boolean;
+};
+
+/**
+ * Read the price paid from a whole cell: an amount with at most a currency before and behind it,
+ * or a word such as "free". Undefined for anything else, as "20 (EUR, Steam)", "€20 -50%" and
+ * "gift (paid half)" say more than a price.
+ */
+export function readPrice(value: unknown): PriceRead | undefined {
+  const text = String(value ?? "").trim();
+  if (FREE_WORDS.has(fold(text))) return { amount: 0, isFree: true };
+  const { before, amount: digits, after } = text.match(PRICE)?.groups ?? {};
+  const amount = digits ? parseAmount(digits) : undefined;
+  if (amount == null) return undefined;
+
+  const beside = [before, after].map((part) => part.trim()).filter(Boolean);
+  if (!beside.length) return { amount };
+  const [first, second] = beside.map(readMark);
+  const mark = first && second !== null ? (second ? agree(first, second) : first) : null;
+  if (!mark) return undefined;
+  if (mark.code) return { amount, currency: mark.code };
+  return { amount, sign: beside.map((part) => withoutBrackets(part).replace(/\.$/, "")).join(" ") };
+}
+
+/** The currency written next to an amount, as in "€12.50", "20 TL" or "USD 5". Null when there is none, or it isn't clear. */
 export function currencyInPrice(value: unknown): string | null {
-  const marks = String(value ?? "").match(/[\u20ba\u20ac\u00a3]|\p{L}+/gu) ?? [];
-  const codes = marks
-    .map(normalizeCurrencyCode)
-    .filter((code): code is string => code != null && currencyNames.of(code) != null);
-  return new Set(codes).size === 1 ? codes[0] : null;
+  return readPrice(value)?.currency ?? null;
 }
 
 /**
@@ -80,13 +261,29 @@ export function normalizePlatform(s?: string): Platform | undefined {
   if (/android|mobile/.test(t)) return "Android";
 }
 
+const STATUS_WORDS = byWord<Status>({
+  Backlog:
+    "backlog, backlogged, unplayed, not played, not yet played, never played, haven't played, not started, " +
+    "not yet started, unstarted, untouched, to play, to be played, want to play, plan to play, planned, play later, " +
+    "play next, up next, queued, to do, todo, " +
+    "oynanmadı, oynamadım, oynanacak, oynayacağım, başlanmadı, başlamadım",
+  Playing:
+    "playing, currently playing, now playing, still playing, replaying, in progress, ongoing, started, " +
+    "oynanıyor, oynuyorum, devam ediyor",
+  Beaten:
+    "beaten, beat, finished, finished playing, completed, complete, done, done playing, cleared, 100%, " +
+    "mastered, platinum, platinumed, bitti, bitirdim, bitirildi, tamamlandı, tamamladım",
+  Abandoned:
+    "abandoned, dropped, gave up, quit, stopped playing, DNF, did not finish, didn't finish, " +
+    "bıraktım, bırakıldı, yarım bıraktım",
+  Wishlist: "wishlist, wish list, wishlisted, want to buy, to buy, istek listesi, alınacak",
+  Owned: "owned, own, library, purchased, bought, satın alındı, satın aldım, aldım",
+});
+
+/**
+ * Read a status. The whole cell has to be a word of the table. "Completed 40%", "Playing soon" or
+ * "Beaten?" doesn't say what its known word says, and nobody can list everything that may stand beside one.
+ */
 export function normalizeStatus(s?: string): Status | undefined {
-  if (!s) return;
-  const t = s.trim().toLowerCase();
-  if (/backlog/.test(t)) return "Backlog";
-  if (/play(ing)?/.test(t)) return "Playing";
-  if (/beat|clear|finished/.test(t)) return "Beaten";
-  if (/abandon|drop/.test(t)) return "Abandoned";
-  if (/wish/.test(t)) return "Wishlist";
-  if (/own|library|purchased/.test(t)) return "Owned";
+  return STATUS_WORDS.get(fold(s ?? ""));
 }

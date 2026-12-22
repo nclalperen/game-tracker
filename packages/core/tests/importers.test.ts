@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCSVTable } from "../src/csv";
 import { extractTitle, findSteamLink, rowsToEntities } from "../src/importers";
-import { cleanSearchTitle, currencyInPrice, normalizeCurrencyCode, parseAmount, parseHours, pricePerHour } from "../src/normalize";
+import { mergeGames, type MergeOptions } from "../src/matchLibrary";
+import { cleanSearchTitle, currencyInPrice, normalizeCurrencyCode, normalizeStatus, parseAmount, parseHours, pricePerHour, USUAL_CURRENCIES } from "../src/normalize";
 
 const titles = (rows: Record<string, string>[], map: Parameters<typeof rowsToEntities>[1]) =>
   rowsToEntities(rows, map).identities.map((identity) => identity.title);
@@ -190,7 +191,8 @@ describe("normalizeCurrencyCode", () => {
 describe("currencyInPrice", () => {
   it.each([
     ["€12.50", "EUR"],
-    ["12,50 € (sale)", "EUR"],
+    ["12,50 € (sale)", null],
+    ["12,50 €", "EUR"],
     ["20 TL", "TRY"],
     ["20TL", "TRY"],
     ["₺1.299,90", "TRY"],
@@ -199,7 +201,7 @@ describe("currencyInPrice", () => {
     ["$5 CAD", "CAD"],
     ["$5", null],
     ["¥500", null],
-    ["R$ 5", null],
+    ["kr 5", null],
     ["5 for two", null],
     ["€5 / £4", null],
     [5, null],
@@ -317,13 +319,13 @@ describe("what a file holds that is not taken along", () => {
   it("names each value that is not understood, with its number of rows", () => {
     expect(
       notUnderstood(
-        row({ Status: "Completed", Platform: "Wii U", Price: "12€50", Hours: "15-20" }),
-        row({ Status: "Completed", Price: "-€5" }),
+        row({ Status: "Someday", Platform: "Wii U", Price: "12€50", Hours: "15-20" }),
+        row({ Status: "Someday", Price: "-€5" }),
         row({ Price: "TRY 5 (EUR 1)" }),
       ),
     ).toEqual([
       ["platform", "Wii U", 1],
-      ["status", "Completed", 2],
+      ["status", "Someday", 2],
       ["price", "12€50", 1],
       ["playedHours", "15-20", 1],
       ["price", "-€5", 1],
@@ -332,8 +334,8 @@ describe("what a file holds that is not taken along", () => {
   });
 
   it("names a currency once, whether it stands in its column or at the price", () => {
-    expect(notUnderstood(row({ Price: "5 Euro" }), row({ Price: "19.99 Euro" }), row({ Price: "7", Currency: "Euro" }), row({ Price: "$5" }))).toEqual([
-      ["currencyCode", "Euro", 3, "5 Euro"],
+    expect(notUnderstood(row({ Price: "5 kr" }), row({ Price: "19.99 kr" }), row({ Price: "7", Currency: "kr" }), row({ Price: "$5" }))).toEqual([
+      ["currencyCode", "kr", 3, "5 kr"],
       ["currencyCode", "$", 1, "$5"],
     ]);
   });
@@ -342,23 +344,23 @@ describe("what a file holds that is not taken along", () => {
     expect(
       notUnderstood(
         row({ Status: "Beaten", Platform: "PS5", Price: "$19.99", Currency: "USD", Hours: "11h 30m" }),
-        row({ Price: "5 EUR", Currency: "Euro" }),
+        row({ Price: "5 EUR", Currency: "kr" }),
         row({ Price: "5" }),
-        row({ Currency: "Euro" }),
-        row({ Title: "", Status: "Completed" }),
+        row({ Currency: "kr" }),
+        row({ Title: "", Status: "Someday" }),
       ),
     ).toEqual([]);
   });
 
   it("joins values that differ only in capitals, and tells which rows have them", () => {
-    const { library, notUnderstood: values } = rowsToEntities([row({ Status: "Completed" }), row({ Title: "B", Status: "completed" })], map);
-    expect(values).toEqual([{ field: "status", value: "Completed", count: 2, rowIds: library.map(({ id }) => id) }]);
+    const { library, notUnderstood: values } = rowsToEntities([row({ Status: "Someday" }), row({ Title: "B", Status: "someday" })], map);
+    expect(values).toEqual([{ field: "status", value: "Someday", count: 2, rowIds: library.map(({ id }) => id) }]);
   });
 
   it("names a currency at the price that the currency column overrules, unless the two agree", () => {
     const taken = (Price: string, Currency: string) =>
       rowsToEntities([row({ Price, Currency })], map).notUnderstood.map(({ value, example, takenAs }) => [value, example, takenAs]);
-    expect(taken("5 Euro", "TRY")).toEqual([["Euro", "5 Euro", "TRY"]]);
+    expect(taken("5 kr", "TRY")).toEqual([["kr", "5 kr", "TRY"]]);
     expect(taken("$5", "TRY")).toEqual([["$", "$5", "TRY"]]);
     for (const [price, currency] of [["5 Euro", "EUR"], ["$5", "CAD"], ["100 kr", "SEK"], ["5", "TRY"], ["\u20ac5", "TRY"]]) {
       expect(taken(price, currency)).toEqual([]);
@@ -386,5 +388,240 @@ describe("what a file holds that is not taken along", () => {
     const link = "https://store.steampowered.com/app/620";
     expect(findSteamLink({ Title: "Portal 2", Notes: "see https://a.example", Link: link })).toEqual({ appid: 620, column: "Link" });
     expect(findSteamLink({ Title: "Portal 2" })).toBeUndefined();
+  });
+});
+
+describe("the status words people write", () => {
+  const words = {
+    Backlog:
+      "backlog, backlogged, unplayed, not played, not yet played, never played, haven't played, haven’t played, not started, not yet started, unstarted, untouched, to play, to be played, want to play, plan to play, planned, play later, play next, up next, queued, to do, todo, oynanmadı, oynamadım, oynanacak, oynayacağım, başlanmadı, başlamadım",
+    Playing: "playing, currently playing, now playing, still playing, replaying, in progress, ongoing, started, oynanıyor, oynuyorum, devam ediyor",
+    Beaten:
+      "beaten, beat, finished, finished playing, completed, complete, done, done playing, cleared, 100%, mastered, platinum, platinumed, bitti, bitirdim, bitirildi, tamamlandı, tamamladım",
+    Abandoned: "abandoned, dropped, gave up, quit, stopped playing, DNF, did not finish, didn't finish, bıraktım, bırakıldı, yarım bıraktım",
+    Wishlist: "wishlist, wish list, wishlisted, want to buy, to buy, istek listesi, alınacak",
+    Owned: "owned, own, library, purchased, bought, satın alındı, satın aldım, aldım",
+  };
+  const table = new Set(Object.values(words).flatMap((list) => list.toLowerCase().split(", ")));
+  /** What a new game gets, and what is named. */
+  const readAll = (texts: string[]) => {
+    const { library, notUnderstood } = rowsToEntities(texts.map((s, at) => ({ t: `Game ${at}`, s })), { title: "t", status: "s" });
+    return { statuses: new Set(library.map(({ status }) => status)), named: new Set(notUnderstood.map(({ value }) => value.toLowerCase())) };
+  };
+
+  it.each(Object.entries(words))("reads %s in any capitals", (status, list) => {
+    for (const word of list.split(", ")) {
+      for (const text of [word, word.toUpperCase(), word.toLocaleUpperCase("tr"), `  ${word} `, word.replace(" ", "  "), word.replace(" ", "_"), word.replace(" ", "-")]) {
+        expect([text, normalizeStatus(text)]).toEqual([text, status]);
+      }
+    }
+  });
+
+  it("reads Turkish letters without their dots", () => {
+    for (const [text, status] of [["oynaniyor", "Playing"], ["YARIM BIRAKTIM", "Abandoned"], ["baslamadim", "Backlog"], ["ISTEK LISTESI", "Wishlist"]]) {
+      expect([text, normalizeStatus(text)]).toEqual([text, status]);
+    }
+  });
+
+  it.each(
+    (
+      "., !, ?, *, ✅, ⬜, ❌, ⏳, (, ), (PC), (paused), 2021, 40%, 100%, 40h, on PS5, soon, later, next, not, twice, already, but refunded, " +
+      "~, +, &, #, …, 🎮, ☐, 1, playing, dropped, someday, DLC, mi, değil"
+    ).split(", "),
+  )("names a known word with %s before or behind it", (beside) => {
+    const texts = [...table]
+      .flatMap((word) => [`${word} ${beside}`, `${beside} ${word}`, `${word}${beside}`, `${beside}${word}`, `${word}, ${beside}`, `${word} (${beside})`, `${word} - ${beside}`])
+      .filter((text) => !table.has(text.toLowerCase()));
+    const { statuses, named } = readAll(texts);
+    expect(statuses).toEqual(new Set(["Backlog"]));
+    expect(texts.filter((text) => !named.has(text.toLowerCase()))).toEqual([]);
+  });
+
+  it.each([
+    "on hold, paused, shelved, retired, played, unfinished, not finished, not beaten, unbeaten, never finished, not owned, want, preordered, multiplayer, unknown, new, yes, no, 1, 0, 50%, almost finished, playable, downloaded, unclear",
+    "active, current, clear, wish, queue, stopped, won't play, will not play, not interested",
+    "D̶o̶n̶e̶, Beatën, unowned, playings, in  - progress, 100 %, 1.00, Completed\u200b",
+  ])("names %s, and a new game gets Backlog", (list) => {
+    const texts = list.split(", ").flatMap((word) => [word, word.toUpperCase()]);
+    const { statuses, named } = readAll(texts);
+    expect(statuses).toEqual(new Set(["Backlog"]));
+    expect(texts.filter((text) => !named.has(text.toLowerCase()))).toEqual([]);
+  });
+});
+
+describe("the currencies and prices people write", () => {
+  /** Price, currency and what is named, with "takenAs" behind it. */
+  const read = (price: string, currency = "") => {
+    const { library, notUnderstood } = rowsToEntities([{ t: "A", p: price, c: currency }], { title: "t", price: "p", currencyCode: "c" });
+    return [library[0].price, library[0].currencyCode, ...notUnderstood.map(({ field, value, takenAs }) => `${field} ${value}${takenAs ? ` as ${takenAs}` : ""}`)];
+  };
+  const words = {
+    EUR: "€, euro, euros, EURO, € EUR, EUR (€), (EUR), eur",
+    TRY: "₺, TL, tl, lira, Turkish lira, Türk lirası, TÜRK LİRASI, ₺ TL, try",
+    GBP: "£, pound, pounds, pound sterling, sterling",
+    USD: "US$, US $, US dollar, US dollars, $ USD, USD ($), USD dollars",
+    CAD: "C$, CA$, CDN$, $ CAD",
+    AUD: "A$, AU$",
+    NZD: "NZ$",
+    BRL: "R$",
+    MXN: "MX$, MXN pesos",
+    PLN: "zł, zl, zloty, złoty",
+    CZK: "Kč",
+    HUF: "Ft",
+    JPY: "yen, JPY (¥)",
+    CNY: "yuan, RMB",
+    INR: "₹, INR Rs",
+    RUB: "₽",
+    UAH: "₴",
+    KRW: "₩",
+    SEK: "SEK kr",
+    AED: "AED",
+    ALL: "ALL",
+  };
+  it.each(Object.entries(words))("reads %s in its column and at a price", (code, list) => {
+    for (const word of list.split(", ")) {
+      expect([word, ...read("5", word)]).toEqual([word, 5, code]);
+      for (const price of [`5,50 ${word}`, `${word} 5.50`, `${word}5,50`, `5.50${word}`]) expect([price, ...read(price)]).toEqual([price, 5.5, code]);
+    }
+  });
+
+  it("reads the usual codes in small letters, and other real ones only in capitals", () => {
+    for (const code of USUAL_CURRENCIES) expect(read("5", code.toLowerCase())).toEqual([5, code]);
+    expect(read("5", "aed")).toEqual([5, undefined, "currencyCode aed"]);
+  });
+
+  it.each("$, dollar, dollars, ¥, kr, Rs, lei, peso, pesos, won, real, reais, ft, all, yes, TBD, USA, XYZ, XXX, $ EUR, dollars MXN, pesos USD, EUR/USD, EUR Steam, EUR?, EUR.., € ❓".split(", "))(
+    "asks about %s in the column",
+    (word) => expect(read("5", word)).toEqual([5, undefined, `currencyCode ${word}`]),
+  );
+
+  it.each([
+    ["$5", 5, "$"],
+    ["5 dollars", 5, "dollars"],
+    ["¥500", 500, "¥"],
+    ["100 kr", 100, "kr"],
+    ["100 kr.", 100, "kr"],
+    ["Rs. 1.299,90", 1299.9, "Rs"],
+    ["20 ($)", 20, "$"],
+    ["20 (kr)", 20, "kr"],
+    ["$20 dollars", 20, "$ dollars"],
+  ])("reads the amount of %s and asks about its sign", (price, amount, sign) =>
+    expect(read(price)).toEqual([amount, undefined, `currencyCode ${sign}`]),
+  );
+
+  it.each([
+    ["5", 5],
+    ["5.", 5],
+    ["12.-", 12],
+    ["12,-", 12],
+    ["12,50", 12.5],
+    [".99", 0.99],
+    ["0.125", 0.125],
+    ["1.299", 1299],
+    ["1.299,90", 1299.9],
+    ["1,299.90", 1299.9],
+    ["1 299,90", 1299.9],
+    ["1\u00a0299,90", 1299.9],
+    ["1'299.90", 1299.9],
+    ["1,234,567", 1234567],
+    ["19.990000000000002", 19.990000000000002],
+    ["2021", 2021],
+  ])("reads the amount %s, alone and beside a currency", (text, amount) => {
+    expect(read(text)).toEqual([amount, undefined]);
+    for (const price of [`€${text}`, `EUR ${text}`, `${text} EUR`]) expect([price, ...read(price)]).toEqual([price, amount, "EUR"]);
+  });
+
+  it("doesn't take the dot of a short form for the one of an amount", () => {
+    expect(read("Eur.5")).toEqual([5, "EUR"]);
+    expect(read("TL.50")).toEqual([50, "TRY"]);
+  });
+
+  it.each(
+    (
+      "20 (EUR, Steam)|50% of €20|20 TL + %20 KDV|€20 -50%|$9.99 50% off|50% off|%75 indirim|€20 (free DLC)|5 euros off|9.99 all in|€20?|1.299.90|12.05.2021|5 10|9.99 2021|" +
+      "€5.99 each|TRY 5 on sale|5 top|5 gel|5 try it|5 pound cake|5 ft|€20 (sale)|$9.99 (50% off)|9.99 (was 19.99)|TRY 5 (EUR 1)|€5 USD|£5 EUR|5 dollars MXN|$5 TRY|5 EUR or USD|" +
+      "~5|about 5|<5|-5|- 5|5-|+5|5!|5*|5 ✅|5 (XYZ)|5 (PC)|5/10|5€/month|10-20|1.29.999|1 2 3|1..5|5 .|5e3|" +
+      "0 (gift)|0€ gift|gift (paid half)|gift (worth 20 EUR)|free (was €20)|Free (Epic)|Free (not really)|free!|free?|Gift 🎁|not free|free with Plus|F2P, spent 5|5 EUR (gift)|" +
+      "bundle|included|Game Pass"
+    ).split("|"),
+  )("names %s without a price", (price) => {
+    expect(read(price)).toEqual([undefined, undefined, `price ${price}`]);
+    expect(read(price, "EUR")).toEqual([undefined, undefined, `price ${price}`]);
+  });
+
+  it("lets the currency at the price count, and names a sign that the column's can't have", () => {
+    expect(read("€5", "USD")).toEqual([5, "EUR"]);
+    expect(read("5 Euro", "TRY")).toEqual([5, "EUR"]);
+    for (const code of ["USD", "CAD", "AUD"]) expect(read("19.99 dollars", code)).toEqual([19.99, code]);
+    expect(read("5 dollars", "EUR")).toEqual([5, "EUR", "currencyCode dollars as EUR"]);
+    expect(read("5 pesos", "USD")).toEqual([5, "USD", "currencyCode pesos as USD"]);
+    expect(read("5 dollars", "MXN")).toEqual([5, "MXN", "currencyCode dollars as MXN"]);
+    expect(read("$5", "MXN")).toEqual([5, "MXN"]);
+  });
+
+  it.each("free, FREE, free to play, free-to-play, F2P, gift, Gift, gifted, ücretsiz, ÜCRETSİZ, bedava, hediye, HEDİYE".split(", "))(
+    "reads %s as 0, and asks for no currency",
+    (word) => {
+      expect(read(word)).toEqual([0, undefined]);
+      expect(read(word, "EUR")).toEqual([0, "EUR"]);
+      expect(read(word, "kr")).toEqual([0, undefined]);
+    },
+  );
+
+  it.each(["-", "--", "–", "—", "n/a", "N/A"])("takes %s for an empty cell", (cell) => {
+    const map = { title: "t", status: "s", platform: "f", price: "p", currencyCode: "c", playedHours: "h" };
+    const write = (text: string, price: string) => {
+      const { identities, library, notUnderstood } = rowsToEntities([{ t: "A", s: text, f: text, p: price, c: text, h: text }], map);
+      expect(notUnderstood).toEqual([]);
+      return [identities[0].platform, { ...library[0], id: "", identityId: "" }];
+    };
+    expect(write(cell, cell)).toEqual(write("", ""));
+    expect(write(cell, "5")).toEqual(write("", "5"));
+  });
+
+  it("reads hours and scores as before", () => {
+    const { library } = rowsToEntities([{ t: "A", h: "1.299.90", o: "1.2.90" }], { title: "t", playedHours: "h", ocScore: "o" });
+    expect(library[0]).toMatchObject({ playtimeForeverMin: 129990 * 60, ocScore: 1290 });
+  });
+});
+
+describe("a 0 and an amount for one game", () => {
+  const map = { title: "t", price: "p", currencyCode: "c", accountId: "a", memberId: "m" };
+  /** The prices after an import, whatever the order of the rows. The library has the entry for two stores if `own` is given. */
+  const saved = (rows: Record<string, string>[], mode: MergeOptions["mode"] = "fill", own?: { price?: number; currencyCode?: string }) => {
+    const existing = own
+      ? {
+          identities: [{ id: "i", title: "Hades", platform: "PC" as const }],
+          library: [{ id: "l", identityId: "i", memberId: "everyone", accountId: "Steam", services: ["Steam", "Epic"], status: "Owned" as const, ...own }],
+        }
+      : { identities: [], library: [] };
+    const results = [rows, [...rows].reverse()].map((some) => {
+      const { identities, library } = rowsToEntities(some, map);
+      return mergeGames(existing, { identities, library }, { mode, noMembers: true }).library.map(({ price, currencyCode }) => `${price} ${currencyCode}`).sort();
+    });
+    expect(results[1]).toEqual(results[0]);
+    return results[0];
+  };
+
+  it.each(["free", "gift", "0"])("keeps the amount beside %s", (nothing) => {
+    expect(saved([{ t: "Hades", p: nothing }, { t: "Hades", p: "€20" }])).toEqual(["20 EUR"]);
+    expect(saved([{ t: "Hades", p: nothing, a: "Epic" }, { t: "Hades", p: "€20" }])).toEqual(["20 EUR"]);
+    expect(saved([{ t: "Hades", p: nothing }, { t: "Hades: https://store.steampowered.com/app/1", p: "€20" }])).toEqual(["20 EUR"]);
+    const stores = [{ t: "Hades", p: nothing, a: "Epic" }, { t: "Hades", p: "€20", a: "Steam" }];
+    for (const mode of ["fill", "replace"] as const) expect(saved(stores, mode, {})).toEqual(["20 EUR"]);
+    expect(saved(stores, "replace", { price: 7, currencyCode: "TRY" })).toEqual(["20 EUR"]);
+  });
+
+  it("leaves a price you have unless the file's values are used, a 0 too", () => {
+    const rows = [{ t: "Hades", p: "free", a: "Epic" }, { t: "Hades", p: "€20", a: "Steam" }];
+    expect(saved(rows, "fill", { price: 7, currencyCode: "TRY" })).toEqual(["7 TRY"]);
+    expect(saved(rows, "fill", { price: 0, currencyCode: "TRY" })).toEqual(["0 TRY"]);
+    expect(saved(rows, "replace", { price: 0, currencyCode: "TRY" })).toEqual(["20 EUR"]);
+  });
+
+  it("keeps the 0 of an entry of its own, and where there is no amount", () => {
+    expect(saved([{ t: "Hades", p: "free", a: "Epic" }, { t: "Hades", p: "€20", a: "Steam" }])).toEqual(["0 undefined", "20 EUR"]);
+    expect(saved([{ t: "Hades", p: "free" }, { t: "Celeste", p: "€20" }])).toEqual(["0 undefined", "20 EUR"]);
+    expect(saved([{ t: "Hades", p: "free" }, { t: "Hades", p: "-" }, { t: "Hades", p: "50% off" }])).toEqual(["0 undefined"]);
   });
 });

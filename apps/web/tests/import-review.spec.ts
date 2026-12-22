@@ -203,10 +203,10 @@ test("the review names rows without a title and values it did not understand", a
     page,
     [
       "Title,Platform,Status,Price,Hours played,Link,Notes",
-      `A,Wii U,Completed,12€50,15-20,${link(1)},`,
-      "B,PC,Completed,-€5,,,",
+      `A,Wii U,Someday,12€50,15-20,${link(1)},`,
+      "B,PC,Someday,-€5,,,",
       "C,PC,Beaten,TRY 5 (EUR 1),,,",
-      "D,PC,Beaten,5 Euro,3,,",
+      "D,PC,Beaten,5 kr,3,,",
       ",,,5,,,no title here",
     ].join("\n"),
   );
@@ -218,12 +218,12 @@ test("the review names rows without a title and values it did not understand", a
   await expect(listed(page, "Rows without a title")).toHaveText(["Price: 5, Notes: no title here"]);
   await expect(listed(page, "Values not understood")).toHaveText([
     'Platform "Wii U": 1 row, taken as PC.',
-    'Status "Completed": 2 rows, new games get Backlog.',
+    'Status "Someday": 2 rows, new games get Backlog.',
     'Price "12€50": 1 row, new games get no price.',
     'Hours played "15-20": 1 row, new games get no hours.',
     'Price "-€5": 1 row, new games get no price.',
     'Price "TRY 5 (EUR 1)": 1 row, new games get no price.',
-    'Currency "Euro", as in "5 Euro": 1 price, taken as TRY.',
+    'Currency "kr", as in "5 kr": 1 price, taken as TRY.',
   ]);
   expect((await readTable(page)).map((row) => row.slice(0, 5))).toEqual([
     ["A", "PC", "Backlog", "everyone", "-"],
@@ -463,8 +463,8 @@ test("the review says of a status what really happens to the game", async ({ pag
     [
       "Title,Status,Price,Currency",
       "Hades,Beaten,,",
-      "Hades,Completed,,",
-      "Fez,completed,5 Euro,TRY",
+      "Hades,Retired,,",
+      "Fez,retired,5 kr,TRY",
       "Tunic,Someday,,",
       "Tunic,Playing,,",
       "Inside,On hold,,",
@@ -473,8 +473,8 @@ test("the review says of a status what really happens to the game", async ({ pag
   );
   await next(page);
   await expect(listed(page, "Values not understood")).toHaveText([
-    'Status "Completed": 2 rows, new games get Backlog, unless another row gives the status.',
-    'Currency "Euro", as in "5 Euro": 1 price, taken as TRY.',
+    'Status "Retired": 2 rows, new games get Backlog, unless another row gives the status.',
+    'Currency "kr", as in "5 kr": 1 price, taken as TRY.',
     'Status "Someday": 1 row, another row gives the status.',
     'Status "On hold": 1 row, new games get Backlog.',
     'Status "Paused": 1 row, new games get Backlog.',
@@ -490,6 +490,92 @@ test("the review says of a status what really happens to the game", async ({ pag
   expect(sorted(await readSaved(page))).toEqual(sorted(shown));
   const { library } = await dumpStores(page);
   expect(library.flatMap((row) => Object.keys(row)).filter((key) => key.startsWith("row "))).toEqual([]);
+});
+
+test("a status is read only when the whole cell is a known word, and named otherwise", async ({ page }) => {
+  await chooseFile(
+    page,
+    [
+      "Title,Status",
+      "A,Unplayed",
+      "B,To be Played",
+      "C,Completed",
+      "D,IN_PROGRESS",
+      "E,Dropped",
+      "F,Played",
+      "G,Unfinished",
+      "H,Completed 40%",
+      "I,✅ Done",
+      "J,Playing (PC)",
+      "K,-",
+    ].join("\n"),
+  );
+  await next(page);
+  await expect(listed(page, "Values not understood")).toHaveText(
+    ["Played", "Unfinished", "Completed 40%", "✅ Done", "Playing (PC)"].map((word) => `Status "${word}": 1 row, new games get Backlog.`),
+  );
+  const shown = await readTable(page);
+  expect(shown.map(([title, , status]) => `${title} ${status}`)).toEqual([
+    "A Backlog", "B Backlog", "C Beaten", "D Playing", "E Abandoned", "F Backlog", "G Backlog", "H Backlog", "I Backlog", "J Backlog", "K Backlog",
+  ]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+});
+
+test("a price that says more than an amount is named, whatever the file's currency", async ({ page }) => {
+  await chooseFile(
+    page,
+    [
+      "Title,Price",
+      '"A","20 (EUR, Steam)"',
+      "B,50% of €20",
+      "C,$9.99 50% off",
+      "D,9.99 all in",
+      "E,1.299.90",
+      "F,5 Euro",
+      "G,19.99 lira",
+      "H,20 ($)",
+      "I,7",
+    ].join("\n"),
+  );
+  await page.getByLabel("Prices with no currency of their own are in").selectOption("TRY");
+  await next(page);
+  await expect(listed(page, "Values not understood")).toHaveText([
+    ...["20 (EUR, Steam)", "50% of €20", "$9.99 50% off", "9.99 all in", "1.299.90"].map((price) => `Price "${price}": 1 row, new games get no price.`),
+    'Currency "$", as in "20 ($)": 1 price, taken as TRY.',
+  ]);
+  const shown = await readTable(page);
+  expect(shown.map((row) => row[4])).toEqual(["-", "-", "-", "-", "-", "€5", "₺19.99", "₺20", "₺7"]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
+});
+
+test("a free game asks for no currency, and leaves another row's amount", async ({ page }) => {
+  await page.goto("/");
+  await page.evaluate(async () => {
+    const { setPriceCurrency } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    await setPriceCurrency("TRY");
+  });
+  // The label also holds the options, so its text goes on after the caption.
+  const usualCurrency = page.getByLabel(/^Prices .* are in/);
+  await chooseFile(page, "Title,Price\nA,5\nB,free\nC,F2P\nD,-");
+  await expect(usualCurrency).toHaveValue("TRY");
+
+  // The remark hides the price, but it still shows that the file has currencies.
+  await back(page);
+  await giveFile(page, "Title,Price\nA,5\nB,€20 (sale)");
+  await expect(usualCurrency).toHaveValue("");
+
+  await back(page);
+  await giveFile(page, "Title,Price\nA,free\nA,€20\nB,€10\nB,gift\nC,Free\nD,gift (paid half)");
+  await expect(picker(page, "Price")).toHaveValue("Price");
+  await expect(usualCurrency).toHaveCount(0);
+  await next(page);
+  await expect(listed(page, "Values not understood")).toHaveText(['Price "gift (paid half)": 1 row, new games get no price.']);
+  const shown = await readTable(page);
+  expect(shown.map((row) => row[4])).toEqual(["€20", "€10", "0 (no currency)", "-"]);
+  await finish(page);
+  expect(sorted(await readSaved(page))).toEqual(sorted(shown));
 });
 
 test("the message about a reading that failed goes with Back", async ({ page }) => {
