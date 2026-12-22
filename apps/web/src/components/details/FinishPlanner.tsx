@@ -1,129 +1,145 @@
-import { useEffect, useMemo, useState } from "react";
-import { modalSessionMinutes, planSessions } from "@tracker/core";
-import { getPlanForIdentity, recentSessions, savePlan, updatePlan, type PlanRow, type PlanStep } from "@/db";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatHours, formatMinutes, type PlayPick } from "@tracker/core";
+import { useFinishPlan } from "@/ally/FinishPlan";
+import { loadPlayLibrary, pickGame, withPlans, type PlayLibrary } from "@/ally/playNext";
+import { useAvailableMinutes } from "@/ally/TimePicker";
+import { getPlanForIdentity, type PlanRow, type PlanStep } from "@/db";
 
 const PAGE_SIZE = 10;
+/** Sent when a game was edited, imported or deleted. */
+const LIBRARY_CHANGED = "gt:library-reload";
 
-type Loaded = { identityId: string; plan: PlanRow | null; usualMinutes: number };
+type Loaded = { identityId: string; library: PlayLibrary; plans: PlanRow[]; now: number };
 
-function describePlan(steps: PlanStep[], usualMinutes: number): string {
-  const hours = Math.round(steps.reduce((sum, step) => sum + step.minutes, 0) / 6) / 10;
-  const total = `${steps.length} ${steps.length === 1 ? "session" : "sessions"}, about ${hours} h in all.`;
-  return usualMinutes > 0
-    ? `${total} You usually play for ${usualMinutes} minutes.`
-    : `${total} You have no recorded sessions yet, so this counts on 60 minutes at a time.`;
+const hoursOf = (steps: PlanStep[]) => formatHours(steps.reduce((sum, step) => sum + step.minutes, 0) / 60);
+
+const countSittings = (count: number) => `${count} ${count === 1 ? "sitting" : "sittings"}`;
+
+function describePlan(steps: PlanStep[], saved: boolean, minutes: number): string {
+  if (!saved) {
+    return `${countSittings(steps.length)}, about ${hoursOf(steps)} in all. This counts on sittings of up to ${formatMinutes(minutes)}, the time set on Suggestions.`;
+  }
+  const open = steps.filter((step) => !step.done);
+  const done = `${steps.length - open.length} of ${countSittings(steps.length)} done`;
+  return open.length ? `${done}, about ${hoursOf(open)} left.` : `${done}.`;
 }
 
-/** Splits what is left of a game into sessions. Uses only data saved on this device. */
+/**
+ * The plan for one game, the same one that Suggestions makes and shows. Uses only
+ * data saved on this device.
+ */
 export default function FinishPlanner({
   identityId,
   remainingHours,
 }: {
   identityId: string;
+  /** Used only when the game's length is not in the library, because it came from RAWG. */
   remainingHours: number | null;
 }) {
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [minutes] = useAvailableMinutes();
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [failed, setFailed] = useState(false);
   const [extraPages, setExtraPages] = useState(0);
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setOpen(false);
-    setFailed(false);
     setExtraPages(0);
-    Promise.all([getPlanForIdentity(identityId), recentSessions(PAGE_SIZE)])
-      .then(([plan, sessions]) => {
-        if (!cancelled) setLoaded({ identityId, plan: plan ?? null, usualMinutes: modalSessionMinutes(sessions) });
-      })
-      .catch((error) => console.error("Failed to load the finish plan", error));
+    const load = () => {
+      Promise.all([loadPlayLibrary(), getPlanForIdentity(identityId)])
+        .then(([library, plan]) => {
+          if (!cancelled) setLoaded({ identityId, library, plans: plan ? [plan] : [], now: Date.now() });
+        })
+        .catch((error) => console.error("Failed to load the finish plan", error));
+    };
+    load();
+    window.addEventListener(LIBRARY_CHANGED, load);
     return () => {
       cancelled = true;
+      window.removeEventListener(LIBRARY_CHANGED, load);
     };
   }, [identityId]);
 
   const current = loaded?.identityId === identityId ? loaded : null;
-  const plan = current?.plan ?? null;
-  const usualMinutes = current?.usualMinutes ?? 0;
-  const suggested = useMemo<PlanStep[]>(
-    () =>
-      remainingHours
-        ? planSessions(remainingHours, usualMinutes).steps.map((step) => ({
-            minutes: step.minutes,
-            done: false,
-            dateSuggestion: step.dateSuggestion ?? null,
-          }))
-        : [],
-    [remainingHours, usualMinutes],
+  const pick = useMemo<PlayPick | null>(() => {
+    if (!current) return null;
+    const { library, plans, now } = current;
+    const found = pickGame(withPlans(library, plans), identityId, { now, sittingMinutes: minutes });
+    const lengthUnknown = found?.signals.some((signal) => signal.reason.kind === "length-unknown");
+    return found && lengthUnknown && !plans.length && remainingHours
+      ? { ...found, minutesLeft: remainingHours * 60 }
+      : found;
+  }, [current, identityId, minutes, remainingHours]);
+  const changePlans = useCallback(
+    (update: (plans: PlanRow[]) => PlanRow[]) =>
+      setLoaded((before) =>
+        before?.identityId === identityId ? { ...before, plans: update(before.plans) } : before,
+      ),
+    [identityId],
   );
-  const steps = plan?.steps ?? suggested;
-  if (!current || !steps.length) return null;
+  const plan = useFinishPlan({
+    identityId,
+    title: (pick && current?.library.gameById.get(pick.id)?.title) || undefined,
+    pick,
+    sittingMinutes: minutes,
+    plans: current?.plans ?? [],
+    onChange: changePlans,
+  });
+
+  const { saved, preview } = plan;
+  const steps = saved?.steps ?? preview;
+  if (!pick || !steps.length) return null;
 
   const rebuild = async () => {
     setSaving(true);
-    setFailed(false);
-    try {
-      await savePlan(identityId, suggested);
-      const saved = await getPlanForIdentity(identityId);
-      setLoaded({ ...current, plan: saved ?? null });
-      setOpen(true);
-    } catch (error) {
-      console.error("Failed to save the finish plan", error);
-      setFailed(true);
-    } finally {
-      setSaving(false);
-    }
+    await plan.save();
+    setSaving(false);
+    setOpen(true);
+  };
+  const remove = async () => {
+    if (!(await plan.remove())) return;
+    setOpen(false);
+    // The button goes away with the plan.
+    titleRef.current?.focus();
   };
 
-  /** Ticks at once and takes the tick back if it could not be saved. */
-  const toggle = async (index: number) => {
-    if (plan?.id == null) return;
-    const changed = plan.steps.map((step, at) => (at === index ? { ...step, done: !step.done } : step));
-    setFailed(false);
-    setLoaded({ ...current, plan: { ...plan, steps: changed } });
-    try {
-      await updatePlan(plan.id, changed);
-    } catch (error) {
-      console.error("Failed to save the finish plan", error);
-      setLoaded(current);
-      setFailed(true);
-    }
-  };
-
-  const doneCount = steps.filter((step) => step.done).length;
-  // Long plans show ten sessions at a time, always including the next one to play.
+  // Long plans show ten sittings at a time, always including the next one to play.
   const next = steps.findIndex((step) => !step.done);
   const shownCount = (Math.floor(Math.max(next, 0) / PAGE_SIZE) + 1 + extraPages) * PAGE_SIZE;
   const hiddenCount = Math.max(0, steps.length - shownCount);
+  const showSteps = open && saved != null;
 
   return (
     <section className="details-section">
-      <h3>Finish planner</h3>
-      <p>{describePlan(steps, usualMinutes)}</p>
-      {plan ? (
-        <p>
-          {doneCount} of {steps.length} sessions done
-        </p>
-      ) : null}
+      <h3 ref={titleRef} tabIndex={-1} className="focus:outline-none">
+        Finish planner
+      </h3>
+      <p>{describePlan(steps, saved != null, minutes)}</p>
       <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"
           className="btn-ghost"
-          aria-expanded={open}
+          aria-expanded={showSteps}
           disabled={saving}
-          onClick={() => (open ? setOpen(false) : plan ? setOpen(true) : void rebuild())}
+          onClick={() => (saved ? setOpen(!open) : void rebuild())}
         >
-          {open ? "Hide plan" : plan ? "Show plan" : "Build plan"}
+          {showSteps ? "Hide plan" : saved ? "Show plan" : "Build plan"}
         </button>
-        {plan && suggested.length ? (
+        {saved && preview.length ? (
           <button type="button" className="btn-ghost" disabled={saving} onClick={() => void rebuild()}>
             Start a new plan
           </button>
         ) : null}
+        {saved ? (
+          <button type="button" className="btn-ghost" disabled={saving} onClick={() => void remove()}>
+            Remove plan
+          </button>
+        ) : null}
       </div>
-      {failed ? <p role="alert">The plan could not be saved. Try again.</p> : null}
-      {open ? (
+      {plan.error ? <p role="alert">{plan.error}</p> : null}
+      {showSteps ? (
         <>
           <ol className="mt-3">
             {steps.slice(0, shownCount).map((step, index) => (
@@ -132,11 +148,11 @@ export default function FinishPlanner({
                   <input
                     type="checkbox"
                     className="h-5 w-5"
-                    checked={Boolean(step.done)}
-                    onChange={() => void toggle(index)}
+                    checked={step.done}
+                    onChange={() => void plan.toggleStep(index)}
                   />
-                  <span className="flex-1">Session {index + 1}</span>
-                  <span>{step.minutes} min</span>
+                  <span className="flex-1">Sitting {index + 1}</span>
+                  <span>{formatMinutes(step.minutes)}</span>
                   {step.dateSuggestion ? <span>{new Date(step.dateSuggestion).toLocaleDateString()}</span> : null}
                 </label>
               </li>

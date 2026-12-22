@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { describeMoreSittings, formatMinutes, MARATHON_MINUTES, planSessions, type PlayPick } from "@tracker/core";
 import { db, getSetting, savePlan, setSetting, updatePlan, type PlanRow, type PlanStep } from "@/db";
+import { rankLibrary, type LibraryGame, type PlayLibrary } from "@/ally/playNext";
 
 const PACE_KEY = "suggest.sittingsPerWeek";
 const DEFAULT_PACE = 3;
@@ -35,15 +36,44 @@ export async function loadPlans(): Promise<PlanRow[]> {
   }
 }
 
-/** Plans with a sitting still to do, the one used last first. */
-export function unfinishedPlans(plans: PlanRow[]): PlanRow[] {
-  return plans
+/** Plans with a sitting still to do, the one used last first. Finished and abandoned games don't need theirs. */
+export function plansToContinue(
+  library: PlayLibrary,
+  plans: PlanRow[],
+  now: number,
+): Array<{ row: PlanRow; game: LibraryGame }> {
+  const open = plans
     .filter((row) => row.steps.some((step) => !step.done))
     .sort((a, b) => b.updatedAtISO.localeCompare(a.updatedAtISO));
+  if (!open.length) return [];
+
+  const gameByIdentity = new Map([...library.gameById.values()].map((game) => [game.item.identityId, game] as const));
+  // The ranking decides what counts as finished when a game has several copies.
+  const planned = new Set(open.map((row) => row.identityId));
+  const candidates = library.candidates.filter(({ id }) => planned.has(library.gameById.get(id)?.item.identityId ?? ""));
+  const over = new Set(
+    rankLibrary({ ...library, candidates }, { now })
+      .leftOut.filter(({ why }) => why === "finished" || why === "abandoned")
+      .map(({ id }) => library.gameById.get(id)?.item.identityId),
+  );
+  return open.flatMap((row) => {
+    const game = gameByIdentity.get(row.identityId);
+    return game && !over.has(row.identityId) ? [{ row, game }] : [];
+  });
+}
+
+/** Deletes a saved plan, asking first when that loses ticked sittings. False when the person kept it. */
+export async function removePlan(row: PlanRow, title = "this game"): Promise<boolean> {
+  if (row.doneCount > 0 && !confirm(`Remove the plan for ${title}? The sittings you ticked off go with it.`)) {
+    return false;
+  }
+  await db.plans.where("identityId").equals(row.identityId).delete();
+  return true;
 }
 
 type FinishPlanOptions = {
   identityId: string | null;
+  title?: string;
   pick: PlayPick | null;
   sittingMinutes: number;
   plans: PlanRow[];
@@ -51,7 +81,7 @@ type FinishPlanOptions = {
 };
 
 /** The plan for one game: a preview that follows the choices on the page, or the one that was saved. */
-export function useFinishPlan({ identityId, pick, sittingMinutes, plans, onChange }: FinishPlanOptions) {
+export function useFinishPlan({ identityId, title, pick, sittingMinutes, plans, onChange }: FinishPlanOptions) {
   const [pace, setPace] = useState(DEFAULT_PACE);
   const [error, setError] = useState<string | null>(null);
 
@@ -124,7 +154,22 @@ export function useFinishPlan({ identityId, pick, sittingMinutes, plans, onChang
     [identityId, saved, putRow],
   );
 
-  return { saved, preview, pace, changePace, save, toggleStep, error };
+  /** True once the plan is gone. */
+  const remove = useCallback(async (): Promise<boolean> => {
+    if (!saved) return false;
+    try {
+      if (!(await removePlan(saved, title))) return false;
+      onChange((rows) => rows.filter((row) => row.identityId !== saved.identityId));
+      setError(null);
+      return true;
+    } catch (reason) {
+      console.error("Could not remove the plan", reason);
+      setError("The plan couldn't be removed. Try again.");
+      return false;
+    }
+  }, [saved, title, onChange]);
+
+  return { saved, preview, pace, changePace, save, toggleStep, remove, error };
 }
 
 function previewLine(steps: PlanStep[], pace: number): string {
@@ -143,7 +188,8 @@ type FinishPlanProps = {
 };
 
 export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
-  const { saved, preview, pace, changePace, save, toggleStep, error } = plan;
+  const { saved, preview, pace, changePace, save, toggleStep, remove, error } = plan;
+  const titleRef = useRef<HTMLHeadingElement | null>(null);
   const steps = saved?.steps ?? preview;
   const firstOpen = steps.findIndex((step) => !step.done);
   const allDone = steps.length > 0 && firstOpen === -1;
@@ -176,7 +222,9 @@ export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
   return (
     <section aria-label="Finish plan" className="card flex flex-col gap-3 !p-5">
       <div>
-        <h3 className="text-lg font-semibold">{title}</h3>
+        <h3 ref={titleRef} tabIndex={-1} className="text-lg font-semibold focus:outline-none">
+          {title}
+        </h3>
         <p className="text-sm text-zinc-600">{line}</p>
       </div>
 
@@ -258,6 +306,16 @@ export function FinishPlan({ plan, lengthKnown, onFinished }: FinishPlanProps) {
               Start a new plan from today
             </button>
           ) : null}
+          <button
+            type="button"
+            className="min-h-[44px] rounded-lg px-4 text-sm font-semibold text-zinc-600 hover:text-zinc-900"
+            onClick={async () => {
+              // The button goes away with the plan.
+              if (await remove()) titleRef.current?.focus();
+            }}
+          >
+            Remove plan
+          </button>
         </div>
       ) : null}
       {error ? (

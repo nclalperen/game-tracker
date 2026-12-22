@@ -13,7 +13,7 @@ import {
 } from "@tracker/core";
 import GameCover from "@/components/GameCover";
 import { AskAssistant } from "@/ally/AskAssistant";
-import { FinishPlan, loadPlans, unfinishedPlans, useFinishPlan } from "@/ally/FinishPlan";
+import { FinishPlan, loadPlans, plansToContinue, removePlan, useFinishPlan } from "@/ally/FinishPlan";
 import {
   loadPlayLibrary,
   pickGame,
@@ -172,22 +172,21 @@ export default function SuggestionsPage() {
   const skippedCount = leftOut.filter((entry) => entry.why === "skipped").length;
   const leftOutText = describeLeftOut(leftOut, (id) => library?.gameById.get(id)?.title ?? "Untitled game");
   const shownIdentity = onlyTitles ? null : game?.item.identityId ?? null;
+  const changePlans = (update: (rows: PlanRow[]) => PlanRow[]) => {
+    // Planning a game is choosing it, so it doesn't make way for another one.
+    setChosenIdentity(shownIdentity);
+    setPlans(update);
+  };
   const plan = useFinishPlan({
     identityId: shownIdentity,
+    title: game?.title,
     pick: lead,
     sittingMinutes: minutes,
     plans,
-    onChange: (update) => {
-      // Planning a game is choosing it, so it doesn't make way for another one.
-      setChosenIdentity(shownIdentity);
-      setPlans(update);
-    },
+    onChange: changePlans,
   });
-  const otherPlans = unfinishedPlans(plans).flatMap((row) => {
-    if (!library || row.identityId === shownIdentity) return [];
-    const planned = [...library.gameById.values()].find((entry) => entry.item.identityId === row.identityId);
-    return planned ? [{ row, game: planned }] : [];
-  });
+  const openPlans = useMemo(() => (library ? plansToContinue(library, plans, now) : []), [library, plans, now]);
+  const otherPlans = openPlans.filter(({ row }) => row.identityId !== shownIdentity);
 
   // The buttons that change the pick can disappear, so the new pick takes the focus.
   useEffect(() => {
@@ -199,6 +198,17 @@ export default function SuggestionsPage() {
   const show = (id: string) => {
     moveFocus.current = true;
     setChosenIdentity(library?.gameById.get(id)?.item.identityId ?? null);
+  };
+  const removeOtherPlan = async (row: PlanRow, title: string) => {
+    try {
+      if (!(await removePlan(row, title))) return;
+      changePlans((rows) => rows.filter((other) => other.identityId !== row.identityId));
+      setError(null);
+      headingRef.current?.focus();
+    } catch (reason) {
+      console.error("Could not remove the plan", reason);
+      setError("The plan couldn't be removed. Try again.");
+    }
   };
   const changeSkipped = (ids: string[]) => {
     moveFocus.current = true;
@@ -367,21 +377,30 @@ export default function SuggestionsPage() {
       {otherPlans.length > 0 ? (
         <section aria-label="Saved plans" className="flex flex-col gap-2">
           <h2 className="text-lg font-semibold">Your saved plans</h2>
-          <div className="flex flex-wrap gap-2">
+          <ul className="flex flex-wrap gap-2">
             {otherPlans.map(({ row, game: planned }) => (
-              <button
-                key={row.identityId}
-                type="button"
-                className="card flex min-h-[44px] flex-wrap items-baseline gap-x-3 !px-4 !py-2 text-left hover:!border-emerald-700"
-                onClick={() => show(planned.id)}
-              >
-                <span className="break-words font-semibold">{planned.title}</span>
-                <span className="text-sm text-zinc-600">
-                  {row.doneCount} of {row.steps.length} {row.steps.length === 1 ? "sitting" : "sittings"} done
-                </span>
-              </button>
+              <li key={row.identityId} className="card flex min-w-0 items-stretch !p-0 hover:!border-emerald-700">
+                <button
+                  type="button"
+                  className="flex min-h-[44px] min-w-0 flex-wrap items-baseline gap-x-3 px-4 py-2 text-left"
+                  onClick={() => show(planned.id)}
+                >
+                  <span className="min-w-0 break-words font-semibold">{planned.title}</span>
+                  <span className="text-sm text-zinc-600">
+                    {row.doneCount} of {row.steps.length} {row.steps.length === 1 ? "sitting" : "sittings"} done
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={`Remove the plan for ${planned.title}`}
+                  className="min-h-[44px] shrink-0 border-l border-zinc-200 px-3 text-sm font-semibold text-zinc-600 hover:text-zinc-900"
+                  onClick={() => void removeOtherPlan(row, planned.title)}
+                >
+                  Remove
+                </button>
+              </li>
             ))}
-          </div>
+          </ul>
         </section>
       ) : null}
       {content}

@@ -102,11 +102,11 @@ test("a game opens with its local data when RAWG is missing", async ({ page }) =
   await expect(game.getByRole("heading", { name: "Finish planner" })).toBeVisible();
   await expect(page.getByText(/unable to load/i)).toHaveCount(0);
 
+  await expect(game.getByText(/sittings of up to 1 h, the time set on Suggestions/)).toBeVisible();
   await game.getByRole("button", { name: "Build plan" }).click();
-  await expect(game.getByText(/no recorded sessions yet/)).toBeVisible();
-  await game.getByRole("checkbox", { name: /^Session 1 / }).check();
-  await expect(game.getByText(/^1 of \d+ sessions done$/)).toBeVisible();
-  await expect(game.getByRole("checkbox", { name: /^Session 1 / })).toBeChecked();
+  await game.getByRole("checkbox", { name: /^Sitting 1 / }).check();
+  await expect(game.getByText(/^1 of \d+ sittings done, about .* left\.$/)).toBeVisible();
+  await expect(game.getByRole("checkbox", { name: /^Sitting 1 / })).toBeChecked();
 });
 
 test("cards and table only render what is near the screen", async ({ page }) => {
