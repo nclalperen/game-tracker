@@ -361,6 +361,8 @@ describe("wording", () => {
     expect(length(3.5, 180)).toBe("3.5 h to go, 2 sittings of 3 h, the last one shorter");
     expect(length(6, 180)).toBe("6 h to go, 2 sittings of 3 h");
     expect(length(2, 180)).toBe("2 h to go, one sitting");
+    expect(length(1.01, 60)).toBe("1 h to go, 2 sittings of up to 1 h");
+    expect(length(2.05, 60)).toBe("2 h to go, 3 sittings of 1 h, the last two shorter");
   });
 
   it("sums up the sittings that are not on screen", () => {
@@ -368,6 +370,8 @@ describe("wording", () => {
     expect(describeMoreSittings([30])).toBe("Then one more of 30 min.");
     expect(describeMoreSittings([60, 60])).toBe("Then 2 more of 1 h.");
     expect(describeMoreSittings([60, 60, 20])).toBe("Then 3 more of 1 h, the last one shorter.");
+    expect(describeMoreSittings([60, 60, 48, 15])).toBe("Then 4 more of 1 h, the last two shorter.");
+    expect(describeMoreSittings([48, 15])).toBe("Then 2 more of 48 min, the last one shorter.");
     expect(describeMoreSittings([60, 30, 60])).toBe("Then 3 more.");
     expect(describeMoreSittings([30, 60])).toBe("Then 2 more.");
   });

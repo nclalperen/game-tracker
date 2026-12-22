@@ -75,7 +75,26 @@ describe("planSessions", () => {
     expect(minutes.reduce((sum, value) => sum + value, 0)).toBe(100 * 60);
   });
 
-  it("gives a leftover its own sitting, however small", () => {
+  it("evens out a tiny leftover with the sitting before it", () => {
+    expect(minutesOf(1.01, 60)).toEqual([46, 15]);
+    expect(minutesOf(61 / 60, 30)).toEqual([30, 16, 15]);
+    expect(minutesOf(3.05, 180)).toEqual([168, 15]);
+    expect(minutesOf(21 / 60, 20)).toEqual([11, 10]);
+  });
+
+  it("never ends on a stub, and needs no extra sitting for it", () => {
+    for (const sitting of [30, 60, 120, 180]) {
+      for (let total = sitting; total <= sitting * 4; total += 1) {
+        const minutes = splitIntoSittings(total, sitting);
+        expect(minutes).toHaveLength(Math.ceil(total / sitting));
+        expect(minutes.reduce((sum, value) => sum + value, 0)).toBe(total);
+        expect(Math.min(...minutes)).toBeGreaterThanOrEqual(15);
+        expect(Math.max(...minutes)).toBeLessThanOrEqual(sitting);
+      }
+    }
+  });
+
+  it("gives a leftover worth playing its own sitting", () => {
     expect(minutesOf(1.25, 60)).toEqual([60, 15]);
     expect(minutesOf(1.5, 60)).toEqual([60, 30]);
     expect(minutesOf(3.5, 180)).toEqual([180, 30]);
