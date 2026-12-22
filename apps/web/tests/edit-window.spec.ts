@@ -351,7 +351,7 @@ for (const button of ["Save", "Cancel"]) {
   });
 }
 
-test("a price or a currency changed alone is saved beside what another tab saved meanwhile", async ({ page }) => {
+test("a currency picked alone goes with the price another tab saved, and a typed price is saved as shown", async ({ page }) => {
   const price = async () => {
     const { entry } = await saved(page);
     return [entry.price, entry.currencyCode];
@@ -368,7 +368,7 @@ test("a price or a currency changed alone is saved beside what another tab saved
   await elsewhere(page, { price: 20, currencyCode: "TRY" });
   await field(dialog, "Price you paid").fill("9");
   await save(dialog);
-  expect(await price()).toEqual([9, "TRY"]);
+  expect(await price()).toEqual([9, "EUR"]);
 
   // Steam's price is taken with its currency, also when that is the one the window opened with.
   await elsewhere(page, { price: 12.5, currencyCode: "USD" });
@@ -509,6 +509,170 @@ for (const [title, hours] of [["1869", null], ["Zzyx Nowhere", 0]] as const) {
       await expect(status(dialog)).toHaveText("HowLongToBeat has no time for this game.");
       await expect(field(dialog, "Hours to beat")).toHaveValue(kind === "a filled" ? "33" : "");
       await expect(useIt(dialog)).toHaveCount(0);
+    });
+  }
+}
+
+type Pair = [price: number, currency: string] | null;
+
+/** The price and currency as the form shows them, or as they are saved. Without a price there is no pair. */
+const shownPair = async (dialog: Locator): Promise<Pair> => {
+  const price = await field(dialog, "Price you paid").inputValue();
+  return price === "" ? null : [Number(price), await field(dialog, "Currency").inputValue()];
+};
+const savedPair = async (page: Page): Promise<Pair> => {
+  const { price, currencyCode } = (await saved(page)).entry;
+  return price == null ? null : [price as number, (currencyCode as string) ?? ""];
+};
+
+const typePrice = (dialog: Locator, price: string) => field(dialog, "Price you paid").fill(price);
+const pickCurrency = (dialog: Locator, code: string) => field(dialog, "Currency").selectOption(code);
+const changeAppId = (dialog: Locator, appid = "620") => field(dialog, "Steam app ID or store address").fill(appid);
+const DROPPED_PRICE = "You changed the Steam app ID, so nothing found with the old one is kept. Dropped: price.";
+
+/** Steam's price goes into an empty field, and beside a filled one it is taken. */
+async function takeSteams(dialog: Locator) {
+  await lookUp(dialog, "Steam price");
+  await expect(status(dialog)).toHaveText(/Press (Save|“Use it”)/);
+  if (await useIt(dialog).count()) await useIt(dialog).click();
+  await expect(field(dialog, "Price you paid")).toHaveValue("6.24");
+}
+
+for (const [kind, game] of [["with a price", FILLED], ["without a price", {}]] as const) {
+  test(`a price typed over Steam's keeps its currency when the app ID changes, for a game ${kind}`, async ({ page }) => {
+    const dialog = await openEditor(page, game);
+    await takeSteams(dialog);
+    await typePrice(dialog, "10");
+    await changeAppId(dialog);
+    expect(await shownPair(dialog)).toEqual([10, "USD"]);
+    await expect(dialog.getByText(/Dropped/)).toHaveCount(0);
+    await save(dialog);
+    expect(await savedPair(page)).toEqual([10, "USD"]);
+  });
+}
+
+test("the old price typed over Steam's is saved as the form shows it, whatever another tab saved", async ({ page }) => {
+  const dialog = await openEditor(page, FILLED);
+  await takeSteams(dialog);
+  await typePrice(dialog, "12.5");
+  await elsewhere(page, { price: 20, currencyCode: "TRY" });
+  await save(dialog);
+  expect(await savedPair(page)).toEqual([12.5, "USD"]);
+});
+
+for (const [kind, game] of [["with a price", FILLED], ["without a price", {}]] as const) {
+  test(`a currency that came from Steam is not called chosen, for a game ${kind}`, async ({ page }) => {
+    const dialog = await openEditor(page, game);
+    await takeSteams(dialog);
+    await typePrice(dialog, "");
+    await lookUp(dialog, "Steam price");
+    await expect(status(dialog)).toHaveText("Price you paid filled in. Press Save to keep it.");
+    expect(await shownPair(dialog)).toEqual([6.24, "USD"]);
+  });
+}
+
+test("a price the person typed is not named as dropped, although Steam says the same", async ({ page }) => {
+  const dialog = await openEditor(page, FILLED);
+  await lookUp(dialog, "Steam price");
+  await expect(useIt(dialog)).toBeVisible();
+  await typePrice(dialog, "6.24");
+  await pickCurrency(dialog, "USD");
+  await expect(useIt(dialog)).toHaveCount(0);
+  const said = await status(dialog).innerText();
+  await changeAppId(dialog);
+  await expect(status(dialog)).toHaveText(said);
+  expect(await shownPair(dialog)).toEqual([6.24, "USD"]);
+});
+
+for (const [name, late, answers] of [
+  ["Steam playtime", "The Steam app ID changed before Steam answered. Look it up again.", {}],
+  ["Steam playtime", "Steam could not be reached. Try again later.", { steam_get_owned_games: UNREACHED }],
+  ["OpenCritic score", "OpenCritic score filled in. Press Save to keep it.", {}],
+] as const) {
+  test(`what was dropped is still told when an answer comes later: ${late}`, async ({ page }) => {
+    const dialog = await openEditor(page, FILLED, answers);
+    await takeSteams(dialog);
+    await page.evaluate(() => Object.assign(window, { __hold: true }));
+    await lookUp(dialog, name);
+    await changeAppId(dialog);
+    await expect(status(dialog)).toHaveText(DROPPED_PRICE);
+    await page.evaluate(() => Object.assign(window, { __hold: false }));
+    await expect(status(dialog)).toHaveText(`${DROPPED_PRICE} ${late}`);
+    expect(await shownPair(dialog)).toEqual([12.5, "EUR"]);
+  });
+}
+
+const STARTS: Record<string, Pair> = { "no price": null, "12.50 EUR": [12.5, "EUR"], "12.50 without a currency": [12.5, ""] };
+
+const HERE: Record<string, (dialog: Locator, start: Pair) => Promise<unknown>> = {
+  nothing: async () => undefined,
+  "type a price": (dialog) => typePrice(dialog, "10"),
+  "pick a currency": (dialog) => pickCurrency(dialog, "GBP"),
+  "type a price and pick a currency": async (dialog) => {
+    await typePrice(dialog, "10");
+    await pickCurrency(dialog, "GBP");
+  },
+  "empty the price": (dialog) => typePrice(dialog, ""),
+  "take Steam's": takeSteams,
+  "take Steam's and type over it": async (dialog) => {
+    await takeSteams(dialog);
+    await typePrice(dialog, "10");
+  },
+  "take Steam's and type the old price back": async (dialog, start) => {
+    await takeSteams(dialog);
+    await typePrice(dialog, start ? String(start[0]) : "");
+  },
+};
+
+const OTHER_TAB: Record<string, object | null> = {
+  nothing: null,
+  "a new price": { price: 20 },
+  "a new currency": { currencyCode: "TRY" },
+  "a new price and currency": { price: 20, currencyCode: "TRY" },
+  "no price any more": { price: null, currencyCode: null },
+};
+
+for (const [startName, start] of Object.entries(STARTS)) {
+  for (const newAppId of [false, true]) {
+    test(`price mixes from ${startName}${newAppId ? ", with another app ID" : ""}: saved is what the form or the other tab shows`, async ({ page }) => {
+      test.setTimeout(180_000);
+      const dialog = await openEditor(page);
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      /** Sets these fields and takes the empty ones away. */
+      const write = (fields: object) =>
+        page.evaluate(async (fields) => {
+          const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+          const entries = Object.entries(fields).map(([key, value]) => [key, value ?? undefined]);
+          await db.library.update("e", Object.fromEntries(entries));
+          await db.identities.update("g", { appid: 1145360 });
+        }, fields);
+
+      for (const [here, act] of Object.entries(HERE)) {
+        for (const [other, fields] of Object.entries(OTHER_TAB)) {
+          const mix = `here ${here}, other tab ${other}`;
+          await write({ price: start?.[0] ?? null, currencyCode: start?.[1] || null });
+          await reopen(page);
+          await expect(field(dialog, "Steam app ID or store address"), mix).toHaveValue("1145360");
+          await expect.poll(() => shownPair(dialog), mix).toEqual(start);
+          await act(dialog, start);
+          if (newAppId) {
+            const before = await shownPair(dialog);
+            await changeAppId(dialog);
+            // Only Steam's own price goes. Whatever was typed or picked stays as it is.
+            expect(await shownPair(dialog), `${mix}, app ID`).toEqual(here === "take Steam's" ? start : before);
+          }
+          if (fields) await write(fields);
+          const form = await shownPair(dialog);
+          const elsewhereSaved = await savedPair(page);
+          await save(dialog);
+
+          const isTouched = JSON.stringify(form) !== JSON.stringify(start);
+          let expected = isTouched ? form : elsewhereSaved;
+          // The price was never touched here, so the picked currency goes with the price that is saved now.
+          if (isTouched && here === "pick a currency") expected = elsewhereSaved && [elsewhereSaved[0], "GBP"];
+          expect(await savedPair(page), mix).toEqual(expected);
+        }
+      }
     });
   }
 }

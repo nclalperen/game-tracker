@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import { flags, formatMinutes, normalizeTitle, type Status } from "@tracker/core";
 import Modal from "@/components/Modal";
 import { DataInspector } from "@/components/DataInspector";
@@ -69,20 +69,26 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const { enabled: igdbOn, fetchMeta } = useIGDB();
   const { enabled: hltbOn, fetchTTB } = useHLTB();
 
+  /** What was dropped while a look-up was running. Its answer must not push this out of sight. */
+  const droppedNote = useRef("");
   const setAppidInput = (appid: string) => {
     const dropped = editing.changeAppId(appid);
-    if (dropped) setMessage(`You changed the Steam app ID, so nothing found with the old one is kept. Dropped: ${dropped}.`);
+    if (!dropped) return;
+    droppedNote.current = `You changed the Steam app ID, so nothing found with the old one is kept. Dropped: ${dropped}.`;
+    setMessage(droppedNote.current);
   };
 
   /** Runs one lookup at a time and always ends with a message, also when it fails. */
   const run = (name: string, task: () => Promise<string>) => async () => {
     setBusy(name);
     setMessage("");
+    droppedNote.current = "";
+    const answer = (text: string) => setMessage([droppedNote.current, text].filter(Boolean).join(" "));
     try {
-      setMessage(await task());
+      answer(await task());
     } catch (error) {
       console.error(`${name} failed`, error);
-      setMessage(describeFailure(name, error));
+      answer(describeFailure(name, error));
     } finally {
       setBusy(null);
     }
@@ -136,7 +142,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
       if (!found) return foundNothing("price", "Steam has no price for this game.");
       const { price, currency } = found;
       const says = `Steam says ${formatMoney(price, currency)}.`;
-      return receive("price", "Price you paid", { values: { price, currency }, says, fromSteam: true });
+      return receive("price", "Price you paid", { values: { price, currency }, says });
     });
 
   const lookUpPlaytime = () => {

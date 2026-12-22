@@ -23,22 +23,43 @@ export type Draft = {
 type HoursSource = Identity["ttbSource"];
 
 /** What a look-up found for one field. A price brings its currency. */
-export type Found = { values: Partial<Draft>; says: string; hoursSource?: HoursSource; fromSteam?: boolean };
+export type Found = { values: Partial<Draft>; says: string; hoursSource?: HoursSource };
+
+/**
+ * The price and its currency, which are one pair. A key is there once that field was touched in this window.
+ * Whatever the person types or picks makes the pair as shown theirs.
+ */
+type Money = {
+  price?: number | null;
+  currency?: string;
+  /** The person picked the currency, so it did not come with Steam's price. */
+  picked?: boolean;
+  /** Only while both are exactly what Steam gave: the pair from before, for when the app ID changes. */
+  beforeSteam?: Money;
+};
 
 type Edit = {
   /** Only what was changed in this window. Every other field shows the saved game. */
-  changes: Partial<Draft>;
+  changes: Partial<Omit<Draft, "price" | "currency">>;
+  money: Money;
   /** Where changed hours come from. */
   hoursSource: HoursSource;
   /** Found values that stand beside a filled field. */
   found: Partial<Record<keyof Draft, Found>>;
   /** Playtime from Steam, waiting for Save. */
   steam: SteamPlaytime | null;
-  /** Fields that hold what Steam said about the app ID, each with the change that stood there before. */
-  fromSteam: Partial<Record<keyof Draft, Partial<Draft>>>;
+  /** Only while the status is the one Steam suggested: the changed one from before, if there was one. */
+  beforeSteamStatus: { status?: Status } | null;
 };
 
-const NO_EDIT: Edit = { changes: {}, hoursSource: "manual", found: {}, steam: null, fromSteam: {} };
+const NO_EDIT: Edit = {
+  changes: {},
+  money: {},
+  hoursSource: "manual",
+  found: {},
+  steam: null,
+  beforeSteamStatus: null,
+};
 
 function savedDraft(row: Row, usualCurrency: string): Draft {
   return {
@@ -53,18 +74,31 @@ function savedDraft(row: Row, usualCurrency: string): Draft {
   };
 }
 
-const keysOf = (values: Partial<Record<keyof Draft, unknown>>) => Object.keys(values) as Array<keyof Draft>;
+const keysOf = <T extends object>(values: T) => Object.keys(values) as Array<keyof T>;
 const isSame = (draft: Draft, values: Partial<Draft>) => keysOf(values).every((key) => draft[key] === values[key]);
 
-/** Puts values into the form. One that equals the saved one is no change. */
-function withValues(prev: Edit, base: Draft, values: Partial<Draft>, hoursSource: HoursSource): Edit {
-  const changes = { ...prev.changes, ...values };
-  const fromSteam = { ...prev.fromSteam };
-  for (const key of keysOf(values)) {
-    if (changes[key] === base[key]) delete changes[key];
-    delete fromSteam[key];
+function toForm(base: Draft, { changes, money }: Edit): Draft {
+  const { price = base.price, currency = base.currency } = money;
+  return { ...base, ...changes, price, currency };
+}
+
+/** Puts values into the form, typed ones unless they are `found`. One that equals the saved one is no change. */
+function withValues(prev: Edit, base: Draft, { price, currency, ...values }: Partial<Draft>, found?: Found): Edit {
+  const next = { ...prev, changes: { ...prev.changes, ...values }, money: { ...prev.money } };
+  for (const key of keysOf(values)) if (next.changes[key] === base[key]) delete next.changes[key];
+  if ("hours" in values) next.hoursSource = found ? found.hoursSource : "manual";
+  if ("status" in values) {
+    const { status } = prev.changes;
+    next.beforeSteamStatus = found ? (prev.beforeSteamStatus ?? (status ? { status } : {})) : null;
   }
-  return { ...prev, changes, fromSteam, hoursSource: "hours" in values ? hoursSource : prev.hoursSource };
+  if (found && price !== undefined) {
+    next.money = { price, currency, beforeSteam: prev.money.beforeSteam ?? prev.money };
+  } else if (price !== undefined || currency !== undefined) {
+    if (price !== undefined) next.money.price = price;
+    if (currency !== undefined) Object.assign(next.money, { currency, picked: currency !== "" });
+    delete next.money.beforeSteam;
+  }
+  return next;
 }
 
 export function parseAppId(input: string): number | null {
@@ -96,7 +130,7 @@ export function useEditing(row: Row) {
   }, [id, identityId]);
 
   const base = savedDraft(saved, usualCurrency);
-  const draft: Draft = { ...base, ...edit.changes };
+  const draft = toForm(base, edit);
 
   /** The form as it is now, for answers that arrive later than the press that asked. */
   const now = useRef({ base, draft, edit });
@@ -104,23 +138,16 @@ export function useEditing(row: Row) {
     now.current = { base, draft, edit };
   });
 
-  const change = (values: Partial<Draft>) => setEdit((prev) => withValues(prev, now.current.base, values, "manual"));
+  const change = (values: Partial<Draft>) => setEdit((prev) => withValues(prev, now.current.base, values));
 
   const setFound = (field: keyof Draft, found?: Found) =>
     setEdit((prev) => ({ ...prev, found: { ...prev.found, [field]: found } }));
 
   const take = (field: keyof Draft, found: Found) =>
-    setEdit((prev) => {
-      const next = withValues(prev, now.current.base, found.values, found.hoursSource);
-      next.found = { ...prev.found, [field]: undefined };
-      if (found.fromSteam) {
-        for (const key of keysOf(found.values)) {
-          const before = key in prev.changes ? { [key]: prev.changes[key] } : {};
-          next.fromSteam[key] = prev.fromSteam[key] ?? before;
-        }
-      }
-      return next;
-    });
+    setEdit((prev) => ({
+      ...withValues(prev, now.current.base, found.values, found),
+      found: { ...prev.found, [field]: undefined },
+    }));
 
   /** Puts a found value into an empty field, or beside a filled one. Returns a message to show. */
   const receive = (field: keyof Draft, label: string, found: Found): string => {
@@ -130,7 +157,7 @@ export function useEditing(row: Row) {
       return `${found.says} That is what you have already.`;
     }
     const isEmpty = (draft[field] ?? "") === "";
-    const choseCurrency = field === "price" && Boolean(edit.changes.currency);
+    const choseCurrency = field === "price" && Boolean(edit.money.picked);
     if (isEmpty && !choseCurrency) {
       take(field, found);
       return `${label} filled in. Press Save to keep it.`;
@@ -147,24 +174,29 @@ export function useEditing(row: Row) {
    */
   const dropSteam = (what: "everything" | "playtime"): string => {
     const { draft, edit } = now.current;
-    const { steam, found, fromSteam } = edit;
+    const { steam, found, money, beforeSteamStatus } = edit;
     const everything = what === "everything";
     const suggested = steam != null && nextStatus(draft.status, draft.hours, steam) !== draft.status;
+    const priceOffered = found.price != null && !isSame(draft, found.price.values);
     setEdit((prev) => {
-      const next = { ...prev, changes: { ...prev.changes }, fromSteam: { ...prev.fromSteam }, steam: null };
-      if (everything) next.found = { ...prev.found, price: undefined };
-      for (const key of keysOf(everything ? prev.fromSteam : { status: undefined })) {
-        if (!prev.fromSteam[key]) continue;
-        delete next.changes[key];
-        Object.assign(next.changes, prev.fromSteam[key]);
-        delete next.fromSteam[key];
+      const next = { ...prev, steam: null };
+      if (everything) {
+        next.found = { ...prev.found, price: undefined };
+        next.money = prev.money.beforeSteam ?? prev.money;
+      }
+      if (prev.beforeSteamStatus) {
+        next.changes = { ...prev.changes };
+        delete next.changes.status;
+        Object.assign(next.changes, prev.beforeSteamStatus);
+        next.beforeSteamStatus = null;
       }
       return next;
     });
+    // Only what leaves the form is named.
     const names = [
-      everything && (found.price || fromSteam.price) && "price",
+      everything && (priceOffered || money.beforeSteam) && "price",
       steam && "playtime",
-      (suggested || fromSteam.status) && "status",
+      (suggested || beforeSteamStatus) && "status",
     ].filter((name): name is string => Boolean(name));
     return names.join(", ");
   };
@@ -184,7 +216,7 @@ export function useEditing(row: Row) {
   const suggested = edit.steam && nextStatus(draft.status, draft.hours, edit.steam);
   const statusOffer: Found | undefined =
     suggested && suggested !== draft.status
-      ? { values: { status: suggested }, says: `Steam suggests ${suggested}.`, fromSteam: true }
+      ? { values: { status: suggested }, says: `Steam suggests ${suggested}.` }
       : undefined;
 
   return {
@@ -202,16 +234,16 @@ export function useEditing(row: Row) {
     /** The Steam app ID in the field right now. */
     currentAppId: () => parseAppId(now.current.draft.appid),
     appIdChanged: "appid" in edit.changes,
-    save: () => saveEdit(row, saved, draft, edit),
+    save: () => saveEdit(row, base, draft, edit),
   };
 }
 
 /** Writes what was changed, and nothing else, to the entry and the game. False if the entry is no longer there. */
 async function saveEdit(
   row: Row,
-  saved: Row,
+  base: Draft,
   draft: Draft,
-  { changes, hoursSource, steam, fromSteam }: Edit,
+  { changes, money, hoursSource, steam }: Edit,
 ): Promise<boolean> {
   const tables = [db.library, db.identities, db.settings, db.steamOwned, db.steamRecent, db.steamAchievements];
   const isSaved = await db.transaction("rw", tables, async () => {
@@ -223,16 +255,14 @@ async function saveEdit(
     const identity: Partial<Identity> = {};
 
     if ("status" in changes) item.status = draft.status;
-    const newPrice = draft.price == null || saved.price == null || entry.price == null;
-    if ((fromSteam.price && fromSteam.currency) || ("price" in changes && newPrice)) {
-      // Steam's price, a first price and an emptied one bring their currency.
+    // Without a price the currency says nothing.
+    const isSamePair = draft.price === base.price && (draft.price == null || draft.currency === base.currency);
+    if (!isSamePair && "price" in money) {
       item.price = draft.price ?? undefined;
       item.currencyCode = (draft.price != null && draft.currency) || undefined;
-    } else {
-      // The other one stays as it is saved now, which another tab may have changed.
-      if ("price" in changes) item.price = draft.price ?? undefined;
-      // A currency without a price says nothing, and one chosen before there was a price is not about that price.
-      if ("currency" in changes && !newPrice) item.currencyCode = draft.currency || undefined;
+    } else if (!isSamePair && entry.price != null) {
+      // Only the currency was picked here, so it goes with the price that is saved now.
+      item.currencyCode = draft.currency || undefined;
     }
     if ("hours" in changes) {
       item.ttbMedianMainH = identity.ttbMedianMainH = draft.hours ?? undefined;
