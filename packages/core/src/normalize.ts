@@ -6,7 +6,8 @@ export function pricePerHour(price?: number, ttbMedianMainH?: number): number | 
   if (price == null || ttbMedianMainH == null) return null;
   if (price <= 0) return null;
   if (ttbMedianMainH <= 0) return null;
-  return Math.round(price / ttbMedianMainH);
+  // Keep cents: whole units would turn $5 for 20 hours into 0.
+  return Math.round((price / ttbMedianMainH) * 100) / 100;
 }
 
 /** Return the code in capitals if it looks like an ISO 4217 code, otherwise null. */

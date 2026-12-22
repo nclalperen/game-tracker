@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { extractTitle, rowsToEntities } from "../src/importers";
-import { parseAmount, parseHours } from "../src/normalize";
+import { parseAmount, parseHours, pricePerHour } from "../src/normalize";
 
 const titles = (rows: Record<string, string>[], map: Parameters<typeof rowsToEntities>[1]) =>
   rowsToEntities(rows, map).identities.map((identity) => identity.title);
@@ -99,4 +99,9 @@ describe("parseHours", () => {
     ["11:30", 11.5],
     ["-", undefined],
   ])("reads %s as %s", (text, hours) => expect(parseHours(text)).toBe(hours));
+});
+
+it("pricePerHour keeps cents, so small amounts don't become 0", () => {
+  expect(pricePerHour(5, 20)).toBe(0.25);
+  expect(pricePerHour(299, 17)).toBe(17.59);
 });
