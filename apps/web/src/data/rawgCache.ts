@@ -28,6 +28,69 @@ export function rawgScoreOf({ metacriticScore, rating }: Pick<RawgGameCache, "me
   return criticScoreOf(metacriticScore) ?? criticScoreOf((rating ?? 0) * 20);
 }
 
+/**
+ * RAWG's whole answer about a game as a row to save, for everyone who asks. Its play time goes into `playtimeShown`:
+ * the look-up saves `playtimeHours` with the game, so only the details write that one.
+ */
+export function mapRawgDetail(detail: any, fallbackTitle: string): RawgGameCache {
+  const title = detail?.name ?? fallbackTitle;
+  const titleKey = normalizeTitle(title) || title.toLowerCase();
+  const genres =
+    Array.isArray(detail?.genres) && detail.genres.length
+      ? detail.genres.map((g: any) => g?.name).filter(Boolean)
+      : [];
+  const tags =
+    Array.isArray(detail?.tags) && detail.tags.length
+      ? detail.tags.map((t: any) => t?.name).filter(Boolean)
+      : undefined;
+  const platforms =
+    Array.isArray(detail?.platforms) && detail.platforms.length
+      ? detail.platforms
+          .map((p: any) => p?.platform?.name)
+          .filter(Boolean)
+      : undefined;
+  const stores =
+    Array.isArray(detail?.stores) && detail.stores.length
+      ? detail.stores
+          .map((s: any) => ({
+            id: s?.store?.id,
+            name: s?.store?.name,
+            // An empty address becomes null, so that the page makes one of the domain.
+            url: s?.url || null,
+            domain: s?.store?.domain ?? null,
+          }))
+          .filter((s: any) => s.id && s.name)
+      : [];
+  const metacriticScore = typeof detail?.metacritic === "number" ? detail.metacritic : null;
+  const rating = typeof detail?.rating === "number" ? detail.rating : null;
+  return {
+    id: detail?.id,
+    slug: detail?.slug ?? titleKey,
+    title,
+    titleKey,
+    descriptionRaw: detail?.description || detail?.description_raw || "",
+    backgroundImage: detail?.background_image ?? null,
+    backgroundImageAdditional: detail?.background_image_additional ?? null,
+    genres,
+    tags,
+    platforms,
+    stores,
+    developers: Array.isArray(detail?.developers) ? detail.developers.map((d: any) => d?.name).filter(Boolean) : [],
+    publishers: Array.isArray(detail?.publishers) ? detail.publishers.map((p: any) => p?.name).filter(Boolean) : [],
+    esrb: detail?.esrb_rating?.name ?? null,
+    playtimeShown: typeof detail?.playtime === "number" ? detail.playtime : null,
+    screenshotsCount: detail?.screenshots_count ?? null,
+    metacriticScore,
+    rating,
+    ratingTop: typeof detail?.rating_top === "number" ? detail.rating_top : null,
+    ratingsCount: typeof detail?.ratings_count === "number" ? detail.ratings_count : null,
+    aggregatedScore: rawgScoreOf({ metacriticScore, rating }),
+    rawgScore: typeof detail?.score === "number" ? detail.score : null,
+    released: detail?.released ?? null,
+    updatedAtISO: new Date().toISOString(),
+  };
+}
+
 let warnedMissingKey = false;
 
 export async function ensureRawgDetail(title: string): Promise<RawgGameCache | null> {
@@ -54,47 +117,14 @@ export async function ensureRawgDetail(title: string): Promise<RawgGameCache | n
     await awaitBudget();
     const detail = await getGame(best.id);
     if (!detail) return cached ?? null;
-    const metacriticScore =
-      typeof detail.metacritic === "number" && Number.isFinite(detail.metacritic)
-        ? detail.metacritic
-        : null;
-    const rating =
-      typeof detail.rating === "number" && Number.isFinite(detail.rating)
-        ? detail.rating
-        : null;
-    const ratingTop =
-      typeof detail.rating_top === "number" && Number.isFinite(detail.rating_top)
-        ? detail.rating_top
-        : null;
-    const ratingsCount =
-      typeof detail.ratings_count === "number" && Number.isFinite(detail.ratings_count)
-        ? detail.ratings_count
-        : null;
-    const cacheEntry: RawgGameCache = {
-      id: detail.id,
-      slug: detail.slug,
-      title: detail.name ?? title,
+    // Kept under the title that was asked for and dated by RAWG's page, which decides when RAWG is asked again.
+    const saved = await upsertRawgGame({
+      ...mapRawgDetail(detail, title),
       titleKey,
-      backgroundImage: detail.background_image ?? null,
-      genres: Array.isArray(detail.genres) ? detail.genres.map((g: any) => g?.name).filter(Boolean) : [],
-      stores: Array.isArray(detail.stores)
-        ? detail.stores
-            .map((s: any) => ({
-              id: s?.store?.id,
-              name: s?.store?.name,
-              url: s?.url || s?.store?.domain || null,
-            }))
-            .filter((s: any) => s.id && s.name)
-        : [],
-      metacriticScore,
-      rating,
-      ratingTop,
-      ratingsCount,
-      aggregatedScore: rawgScoreOf({ metacriticScore, rating }),
       updatedAtISO: detail.updated || detail.updated_at || new Date().toISOString(),
-    };
-    await upsertRawgGame(cacheEntry);
-    return cacheEntry;
+    });
+    // The look-up takes hours only from a row that was already there.
+    return { ...saved, playtimeHours: undefined };
   } catch (err) {
     const msg = (err as Error)?.message || String(err);
     // Avoid spamming the console when the RAWG key is missing; warn once.

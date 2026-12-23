@@ -101,7 +101,7 @@ export function buildViewModel(sources: DetailsSources, flags: VendorFlags): Gam
 
   const identityTtb = identity.ttbMedianMainH ?? null;
   const libraryTtb = pickFirstNumber(libraryItems.map((item) => item.ttbMedianMainH ?? null));
-  const rawgTtb = flags.rawgEnabled ? playTimeOf(rawg?.playtimeHours) : null;
+  const rawgTtb = flags.rawgEnabled ? playTimeOf(rawg?.playtimeShown ?? rawg?.playtimeHours) : null;
 
   let ttbValue: number | null = null;
   let ttbSourceLabel: string | null = null;
