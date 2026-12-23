@@ -11,7 +11,7 @@ import {
   type RawgScreenshot,
 } from "@/db";
 import { getGame, getMovies, getScreenshots, RefusedRawgKeyError, searchByTitle } from "@/apis/rawg";
-import { rawgScoreOf } from "@/data/rawgCache";
+import { mapRawgDetail } from "@/data/rawgCache";
 import { isMissingKeyError } from "@/state/apiKeys";
 import type { RawgStatus } from "./types";
 
@@ -79,9 +79,10 @@ async function lookUp(identity: Identity): Promise<RawgGameCache | null> {
   if (!bestResult?.id) return null;
 
   const detail = await scheduleRawg(() => getGame(bestResult.id));
-  const cacheEntry = mapRawgDetail(detail, identity.title ?? "");
-  await upsertRawgGame(cacheEntry);
-  return cacheEntry;
+  const answer = mapRawgDetail(detail, identity.title ?? "");
+  const saved = await upsertRawgGame({ ...answer, playtimeHours: answer.playtimeShown });
+  // After a new answer the pictures are asked for again too, however new the saved ones are.
+  return { ...saved, mediaUpdatedAtISO: undefined };
 }
 
 export type RawgResult = { rawg: RawgGameCache | null; status: RawgStatus };
@@ -104,64 +105,6 @@ export async function loadRawg(identity: Identity, opts: { media: boolean }): Pr
     if (error instanceof RefusedRawgKeyError) return { rawg, status: "key-refused" };
     return { rawg, status: isMissingKeyError(error, "rawg") ? "needs-key" : "failed" };
   }
-}
-
-function mapRawgDetail(detail: any, fallbackTitle: string): RawgGameCache {
-  const title = detail?.name ?? fallbackTitle;
-  const titleKey = normalizeTitle(title) ?? title.toLowerCase();
-  const genres =
-    Array.isArray(detail?.genres) && detail.genres.length
-      ? detail.genres.map((g: any) => g?.name).filter(Boolean)
-      : [];
-  const tags =
-    Array.isArray(detail?.tags) && detail.tags.length
-      ? detail.tags.map((t: any) => t?.name).filter(Boolean)
-      : undefined;
-  const platforms =
-    Array.isArray(detail?.platforms) && detail.platforms.length
-      ? detail.platforms
-          .map((p: any) => p?.platform?.name)
-          .filter(Boolean)
-      : undefined;
-  const stores =
-    Array.isArray(detail?.stores) && detail.stores.length
-      ? detail.stores
-          .map((s: any) => ({
-            id: s?.store?.id,
-            name: s?.store?.name,
-            url: s?.url,
-            domain: s?.store?.domain ?? null,
-          }))
-          .filter((s: any) => s.id && s.name)
-      : [];
-  const metacriticScore = typeof detail?.metacritic === "number" ? detail.metacritic : null;
-  const rating = typeof detail?.rating === "number" ? detail.rating : null;
-  return {
-    id: detail?.id,
-    slug: detail?.slug ?? titleKey,
-    title,
-    titleKey,
-    descriptionRaw: detail?.description ?? detail?.description_raw ?? "",
-    backgroundImage: detail?.background_image ?? null,
-    backgroundImageAdditional: detail?.background_image_additional ?? null,
-    genres,
-    tags,
-    platforms,
-    stores,
-    developers: Array.isArray(detail?.developers) ? detail.developers.map((d: any) => d?.name).filter(Boolean) : [],
-    publishers: Array.isArray(detail?.publishers) ? detail.publishers.map((p: any) => p?.name).filter(Boolean) : [],
-    esrb: detail?.esrb_rating?.name ?? null,
-    playtimeHours: typeof detail?.playtime === "number" ? detail.playtime : null,
-    screenshotsCount: detail?.screenshots_count ?? null,
-    metacriticScore,
-    rating,
-    ratingTop: typeof detail?.rating_top === "number" ? detail.rating_top : null,
-    ratingsCount: typeof detail?.ratings_count === "number" ? detail.ratings_count : null,
-    aggregatedScore: rawgScoreOf({ metacriticScore, rating }),
-    rawgScore: typeof detail?.score === "number" ? detail.score : null,
-    released: detail?.released ?? null,
-    updatedAtISO: new Date().toISOString(),
-  };
 }
 
 async function ensureMedia(rawg: RawgGameCache): Promise<RawgGameCache> {
@@ -193,12 +136,10 @@ async function ensureMedia(rawg: RawgGameCache): Promise<RawgGameCache> {
         .filter((movie: RawgMovie) => Boolean(movie.id))
     : [];
 
-  const merged: RawgGameCache = {
+  return upsertRawgGame({
     ...rawg,
     screenshots,
     movies,
     mediaUpdatedAtISO: new Date().toISOString(),
-  };
-  await upsertRawgGame(merged);
-  return merged;
+  });
 }

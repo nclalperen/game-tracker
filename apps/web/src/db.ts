@@ -56,7 +56,10 @@ export type RawgGameCache = {
   developers?: string[];
   publishers?: string[];
   esrb?: string | null;
+  /** RAWG's play time as the details last got it. The look-up saves it with the game. */
   playtimeHours?: number | null;
+  /** RAWG's play time, whoever asked. Only for showing. */
+  playtimeShown?: number | null;
   screenshotsCount?: number | null;
   metacriticScore?: number | null;
   rating?: number | null;
@@ -979,40 +982,50 @@ export async function clearRawgCache(): Promise<{ games: number; explore: number
   return { games, explore: lists, lists };
 }
 
-export async function upsertRawgGame(game: RawgGameCache): Promise<void> {
-  const existing = await db.rawgGames.get(game.id);
-  const merged: RawgGameCache = existing
-    ? {
-        ...existing,
-        ...game,
-        genres: game.genres ?? existing.genres ?? [],
-        tags: game.tags ?? existing.tags,
-        platforms: game.platforms ?? existing.platforms,
-        stores: game.stores ?? existing.stores ?? [],
-        developers: game.developers ?? existing.developers,
-        publishers: game.publishers ?? existing.publishers,
-        screenshots: game.screenshots ?? existing.screenshots,
-        movies: game.movies ?? existing.movies,
-        updatedAtISO: game.updatedAtISO || existing.updatedAtISO,
-        mediaUpdatedAtISO: game.mediaUpdatedAtISO || existing.mediaUpdatedAtISO,
-      }
-    : {
-        ...game,
-        genres: game.genres ?? [],
-        stores: game.stores ?? [],
-        updatedAtISO: game.updatedAtISO || new Date().toISOString(),
-      };
+/** The look-up and the cards go by these, so here the newest answer counts even when it is empty. */
+const RAWG_NEWEST_COUNTS = new Set<string>([
+  "id", "slug", "title", "titleKey", "updatedAtISO",
+  "metacriticScore", "rating", "ratingTop", "ratingsCount", "aggregatedScore", "rawgScore", "playtimeHours",
+] satisfies Array<keyof RawgGameCache>);
 
-  if (merged.genres) {
-    merged.genres = [...new Set(merged.genres)];
-  }
-  if (merged.tags) {
-    merged.tags = [...new Set(merged.tags)];
-  }
-  if (merged.platforms) {
-    merged.platforms = [...new Set(merged.platforms)];
-  }
-  await db.rawgGames.put(merged);
+/** RAWG has no value here. Its 0 means "not known". */
+function isRawgBlank(value: unknown): boolean {
+  if (typeof value === "number") return !(value > 0);
+  return value == null || value === "" || (Array.isArray(value) && value.length === 0);
+}
+
+/** A new answer without a store's address keeps the full address that was saved. */
+function joinRawgStores(next: RawgStoreInfo[], saved: RawgStoreInfo[]): RawgStoreInfo[] {
+  return next.map((store) => {
+    if (store.url) return store;
+    const url = saved.find(({ id }) => id === store.id)?.url;
+    return url && /^https?:/i.test(url) ? { ...store, url } : store;
+  });
+}
+
+/**
+ * Saves what RAWG answered about a game and returns the saved row. What the answer leaves empty keeps its old value,
+ * except for the fields above. One transaction, because a cover and the details can save the same game at once.
+ */
+export async function upsertRawgGame(game: RawgGameCache): Promise<RawgGameCache> {
+  return db.transaction("rw", db.rawgGames, async () => {
+    const existing = await db.rawgGames.get(game.id);
+    // Rows of older versions have their play time only in `playtimeHours`.
+    const saved = existing && { ...existing, playtimeShown: existing.playtimeShown ?? existing.playtimeHours };
+    const kept = Object.entries(saved ?? {}).filter(([field, value]) => {
+      if (RAWG_NEWEST_COUNTS.has(field)) return !(field in game);
+      const next = game[field as keyof RawgGameCache];
+      return next == null || (isRawgBlank(next) && !isRawgBlank(value));
+    });
+    const merged: RawgGameCache = { ...game, ...Object.fromEntries(kept) };
+    merged.genres = [...new Set(merged.genres ?? [])];
+    merged.stores = joinRawgStores(merged.stores ?? [], saved?.stores ?? []);
+    if (merged.tags) merged.tags = [...new Set(merged.tags)];
+    if (merged.platforms) merged.platforms = [...new Set(merged.platforms)];
+    merged.updatedAtISO ||= saved?.updatedAtISO || new Date().toISOString();
+    await db.rawgGames.put(merged);
+    return merged;
+  });
 }
 /**
  * Delete everything the user has stored: every table, plus the preferences kept
