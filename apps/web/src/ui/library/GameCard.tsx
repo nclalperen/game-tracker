@@ -18,7 +18,9 @@ function describe(entry: Row, playingNow: boolean): string {
   if (entry.status === "Beaten" || entry.status === "Abandoned" || entry.status === "Wishlist") return entry.status;
   const left = hoursLeft(entry);
   if (left != null) return entry.playedMinutes ? `${formatHours(left)} left` : `${formatLength(left)} to beat`;
-  return entry.playedMinutes ? `${formatPlayed(entry.playedMinutes / 60)} played` : entry.status;
+  if (entry.playedMinutes) return `${formatPlayed(entry.playedMinutes / 60)} played`;
+  // A saved 0 counts as a length.
+  return hoursToBeat(entry) === 0 ? `${formatLength(0)} to beat` : entry.status;
 }
 
 /** How much of a game is behind you. The hours next to it say the same in words. */

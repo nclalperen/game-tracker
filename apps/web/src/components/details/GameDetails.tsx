@@ -121,7 +121,7 @@ function Progress({
         </p>
       </div>
       <div className="progress !h-2 !rounded" aria-hidden="true">
-        <div style={{ width: `${Math.min(100, (playedHours / total) * 100)}%` }} />
+        <div style={{ width: `${total ? Math.min(100, (playedHours / total) * 100) : 0}%` }} />
       </div>
       {playedHours > 0 && sourceText ? (
         <p className="text-[0.8125rem] text-muted">
@@ -395,7 +395,7 @@ export default function GameDetails({
         </div>
       ) : null}
 
-      {total && current ? (
+      {total != null && current ? (
         <Progress
           total={total}
           playedHours={countedMinutes / 60}

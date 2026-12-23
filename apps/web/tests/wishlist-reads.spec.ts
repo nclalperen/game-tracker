@@ -83,7 +83,7 @@ test("open Deals and Explore don't read the wishlist while nothing changes", asy
     expect(await readsIn(page, 5000), path).toBe(0);
   }
   await page.getByText("Zzyx 13", { exact: true }).click();
-  await expect(page.getByText("Library snapshot")).toBeVisible();
+  await expect(page.getByRole("heading", { level: 2, name: "Zzyx 13", exact: true })).toBeVisible();
   await page.waitForTimeout(2000);
   expect(await readsIn(page, 5000), "details open").toBe(0);
   const field = page.getByRole("main").locator("input, textarea").first();

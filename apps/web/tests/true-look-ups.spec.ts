@@ -105,21 +105,36 @@ const paid = async (page: Page) =>
 
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
-const facts = (page: Page, title: string) => card(page, title).getByRole("listitem");
+/** What a cover says: the hours or else the status, and the score. */
+const facts = (page: Page, title: string) => card(page, title).locator("p > span");
+/** Platform, status, price, hours to beat, price per hour, both scores and the day in the list, which holds what a cover doesn't say. */
+const listed = (page: Page, title: string) =>
+  page.getByRole("row").filter({ has: page.getByRole("button", { name: title, exact: true }) }).locator("td:not(.library-table__edit)");
+const show = (page: Page, view: "Covers" | "List") => page.getByRole("button", { name: view, exact: true }).click();
 
 /** Opens the details of a game in the library. */
 async function openDetails(page: Page, title: string) {
   await card(page, title).getByRole("button", { name: title, exact: true }).click();
-  await expect(page.getByRole("main").getByText("Library snapshot")).toBeVisible();
+  await expect(page.getByRole("complementary", { name: `${title} details` }).getByRole("combobox", { name: "Status" })).toBeVisible();
 }
 const detail = (page: Page, label: string) =>
   page.getByRole("main").locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
-/** RAWG's own score under "Critic sources". */
-const rawgSource = (page: Page) => page.getByRole("main").locator("span").filter({ hasText: /^RAWG(\d+|—)$/ });
+/** The one critic score of the details, with its source: a saved one, or else RAWG's own. */
+const critic = (page: Page) => page.getByRole("main").locator("dl > div").filter({ hasText: /^(Metacritic|OpenCritic|RAWG)/ });
+/** RAWG's description comes with its score. */
+const rawgAnswered = (page: Page) => expect(page.getByRole("link", { name: "Open on RAWG" })).toBeVisible({ timeout: 15_000 });
+async function removeSavedScore(page: Page, id: string) {
+  await page.evaluate(async (id) => {
+    const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
+    const none = { ocScore: undefined, mcScore: undefined, criticScoreSource: undefined };
+    await db.identities.update(id, none);
+    await db.library.update(id, none);
+  }, id);
+}
 
-for (const { region, currency, asks, answer, shown } of [
-  { region: "us", currency: "USD", asks: "us", answer: 20, shown: "$20" },
-  { region: "eu", currency: "EUR", asks: "fr", answer: 19.5, shown: "€19.50" },
+for (const { region, currency, asks, answer, shown, perHour } of [
+  { region: "us", currency: "USD", asks: "us", answer: 20, shown: "$20", perHour: "$2" },
+  { region: "eu", currency: "EUR", asks: "fr", answer: 19.5, shown: "€19.50", perHour: "€1.95" },
 ]) {
   const ended = { ...amounts(2000, 400, 2, currency), saleEndISO: at(-1) };
   const older = { ...amounts(2000, 400, 4, currency), saleEndISO: at(-1) };
@@ -154,7 +169,8 @@ for (const { region, currency, asks, answer, shown } of [
     const steamAsked = (await asked(page)).filter((what) => what.endsWith(` ${asks}`));
     expect(steamAsked.sort()).toEqual(games.map(({ appid }) => `${appid} ${asks}`));
     await page.goto("/");
-    for (const { title } of games) await expect(facts(page, title)).toContainText([shown, "per hour"]);
+    await show(page, "List");
+    for (const { title } of games) await expect(listed(page, title)).toHaveText(["PC", "Owned", shown, "10", perHour, "", "", ""]);
   });
 
   test(`an ended sale or an old price is not what you paid, Steam is not reached, ${currency}`, async ({ page }) => {
@@ -164,7 +180,9 @@ for (const { region, currency, asks, answer, shown } of [
     expect(await paid(page)).toEqual(Object.fromEntries(games.map(({ title }) => [title, null])));
     expect((await dumpStores(page)).steamPrices).toHaveLength(games.length);
     await page.goto("/");
-    for (const { title } of games) await expect(facts(page, title)).toHaveText(["Owned", "10 h to beat", "PC"]);
+    for (const { title } of games) await expect(facts(page, title)).toHaveText(["10 h to beat"]);
+    await show(page, "List");
+    for (const { title } of games) await expect(listed(page, title)).toHaveText(["PC", "Owned", "", "10", "", "", "", ""]);
   });
 }
 
@@ -208,10 +226,13 @@ test("a wished game gets no paid price, and every other game without one is fill
   expect(await paid(page)).toEqual(after);
 
   await page.goto("/");
-  await expect(facts(page, "Zzyx Wished")).toHaveText(["Wishlist", "10 h to beat", "PC"]);
+  await expect(facts(page, "Zzyx Wished")).toHaveText(["Wishlist"]);
+  await show(page, "List");
+  await expect(listed(page, "Zzyx Wished")).toHaveText(["PC", "Wishlist", "", "10", "", "", "", ""]);
+  await show(page, "Covers");
   await openDetails(page, "Zzyx Wished");
-  await expect(detail(page, "You paid")).toHaveText("—");
-  await expect(detail(page, "Steam price now")).toHaveText("$30");
+  await expect(detail(page, "Price now")).toHaveText("$30");
+  await expect(detail(page, "You paid")).toHaveCount(0);
 });
 
 test("a saved price whose sale ends while an import is reviewed is not used", async ({ page }) => {
@@ -219,7 +240,7 @@ test("a saved price whose sale ends while an import is reviewed is not used", as
     ...library([{ title: "Zzyx Ending", appid: 1 }]),
     steamPrices: [{ appid: 1, ...amounts(2000, 400, 1), saleEndISO: at(1) }],
   });
-  await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).first().click();
+  await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).first().click();
   await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
     name: "games.csv", mimeType: "text/csv", buffer: Buffer.from("Title,Status\nZzyx Other,Backlog"),
   });
@@ -251,8 +272,8 @@ for (const website of [7.5, 0, null]) {
     });
     expect((await asked(page)).sort()).toEqual(ZEROS);
     await page.goto("/");
-    for (const title of ZEROS) await expect(facts(page, title)).toHaveText(["Owned", ...(website ? ["7.5 h to beat"] : []), "PC"]);
-    await expect(facts(page, "Goodnight")).toHaveText(["Owned", "0.8 h to beat", "PC"]);
+    for (const title of ZEROS) await expect(facts(page, title)).toHaveText([website ? "7.5 h to beat" : "Owned"]);
+    await expect(facts(page, "Goodnight")).toHaveText(["0.8 h to beat"]);
   });
 }
 
@@ -317,8 +338,7 @@ for (const from of ["asked now", "saved by an older version"]) {
     await page.goto("/");
     await openDetails(page, "Zzyx Four");
     // RAWG is asked at most once a second, and the details ask it four things.
-    await expect(detail(page, "Critic score")).toHaveText("84 (RAWG)", { timeout: 15_000 });
-    await expect(rawgSource(page)).toHaveText("RAWG84");
+    await expect(critic(page)).toHaveText(["RAWG84"], { timeout: 15_000 });
     await page.goto("/");
     await lookUpAll(page);
     expect(await scores(page)).toEqual(
@@ -326,10 +346,16 @@ for (const from of ["asked now", "saved by an older version"]) {
     );
     for (const [title, { score }] of Object.entries(RAWG)) {
       await page.goto("/");
-      await expect(facts(page, title)).toHaveText(["Owned", ...(score == null ? [] : [`RAWG ${score}`]), "PC"]);
+      await expect(facts(page, title)).toHaveText(["Owned", ...(score == null ? [] : [`RAWG ${score}`])]);
       await openDetails(page, title);
-      await expect(detail(page, "Critic score")).toHaveText(score == null ? "-" : new RegExp(`^${score} `), { timeout: 15_000 });
-      await expect(rawgSource(page)).toHaveText(`RAWG${score ?? "—"}`, { timeout: 15_000 });
+      await rawgAnswered(page);
+      await expect(critic(page).locator("dd")).toHaveText(score == null ? [] : [String(score)]);
+      // The details show RAWG's own score only where no score is saved.
+      await removeSavedScore(page, title);
+      await page.goto("/");
+      await openDetails(page, title);
+      await rawgAnswered(page);
+      await expect(critic(page)).toHaveText(score == null ? [] : [`RAWG${score}`]);
     }
   });
 }
@@ -348,8 +374,8 @@ test("a score of 0, -1 or 105 is not saved", async ({ page }) => {
     "Zzyx Odd": [null, null],
   });
   await page.goto("/");
-  await expect(facts(page, "Zzyx Zero")).toHaveText(["Owned", "PC"]);
-  await expect(facts(page, "Zzyx Above")).toHaveText(["Owned", "PC"]);
+  await expect(facts(page, "Zzyx Zero")).toHaveText(["Owned"]);
+  await expect(facts(page, "Zzyx Above")).toHaveText(["Owned"]);
 });
 
 test("values that look-ups saved earlier stay", async ({ page }) => {
