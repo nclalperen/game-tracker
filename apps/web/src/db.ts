@@ -994,12 +994,17 @@ function isRawgBlank(value: unknown): boolean {
   return value == null || value === "" || (Array.isArray(value) && value.length === 0);
 }
 
-/** A new answer without a store's address keeps the full address that was saved. */
+/**
+ * A new answer without a store's address keeps the full address that was saved. Rows of older versions can hold only
+ * "gog.com" there, which would lead to a page of this app, so that becomes the store's domain.
+ */
 function joinRawgStores(next: RawgStoreInfo[], saved: RawgStoreInfo[]): RawgStoreInfo[] {
   return next.map((store) => {
-    if (store.url) return store;
-    const url = saved.find(({ id }) => id === store.id)?.url;
-    return url && /^https?:/i.test(url) ? { ...store, url } : store;
+    const urls = [store.url, saved.find(({ id }) => id === store.id)?.url];
+    const url = urls.find((url) => url && /^https?:/i.test(url));
+    if (url) return { ...store, url };
+    const bare = store.url && /^[\w-]+(\.[\w-]+)+(\/|$)/.test(store.url) ? store.url : null;
+    return { ...store, url: null, domain: store.domain || bare };
   });
 }
 

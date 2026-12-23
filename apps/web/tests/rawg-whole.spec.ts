@@ -248,6 +248,32 @@ for (const by of ["a cover", "the details"]) {
   });
 }
 
+for (const by of ["a cover", "the details"]) {
+  test(`a store saved as "gog.com" leads to the store after an answer without stores, asked by ${by}`, async ({ page }) => {
+    test.slow();
+    const stores = [
+      { id: 5, name: "GOG", url: "gog.com" },
+      { id: 1, name: "Steam", url: "https://store.steampowered.com/app/1" },
+      { id: 11, name: "Epic Games", url: "/nowhere" },
+    ];
+    const world = await openApp(page, { [TITLE]: full(7, TITLE, { stores: [] }) }, {
+      ...library(TITLE), rawgGames: [{ ...FULL_ROW, stores, updatedAtISO: at(-31) }],
+    });
+    if (by === "the details") await covers(page, false);
+    await openLibrary(page);
+    if (by === "a cover") expect(await took(page, world)).toEqual(["game", "search"]);
+    await openDetails(page, TITLE);
+    await took(page, world);
+    expect((await saved(page))[0].stores).toEqual([
+      { id: 5, name: "GOG", url: null, domain: "gog.com" }, stores[1], { id: 11, name: "Epic Games", url: null, domain: null },
+    ]);
+    await page.getByRole("tab", { name: "Stores" }).click();
+    const links = page.getByRole("tabpanel").locator("a");
+    await expect(links).toHaveCount(3);
+    expect(await links.evaluateAll((all) => all.map((link) => link.getAttribute("href")))).toEqual(["https://gog.com", stores[1].url, null]);
+  });
+}
+
 test("two answers saved at the same moment are joined", async ({ page }) => {
   await openApp(page, {}, library(TITLE));
   await page.evaluate(async () => {
