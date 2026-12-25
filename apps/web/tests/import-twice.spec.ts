@@ -13,7 +13,7 @@ const FILE = [
 /** Opens the wizard, from the start panel or from a library with games in it. */
 async function openWizard(page: Page) {
   await page.goto("/");
-  await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+  await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).click();
 }
 
 /** Goes with a file up to the review step. */

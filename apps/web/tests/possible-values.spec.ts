@@ -77,7 +77,9 @@ async function saved(page: Page, field: "ocScore" | "ttbMedianMainH"): Promise<R
 
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
-const facts = (page: Page, title: string) => card(page, title).getByRole("listitem");
+/** What a cover says: the hours or else the status, and the score. */
+const facts = (page: Page, title: string) => card(page, title).locator("p > span");
+const show = (page: Page, view: "Covers" | "List") => page.getByRole("button", { name: view, exact: true }).click();
 
 test("Update critic scores saves only 1 to 100", async ({ page }) => {
   const answers = [0, -1, 0.4, 0.5, 72.4, 100, 100.5, 105, null].map((says, n) => ({ says, score: { 3: 1, 4: 72, 5: 100 }[n] ?? null, n }));
@@ -95,7 +97,7 @@ test("Update critic scores saves only 1 to 100", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 6000 });
   await page.goto("/");
   for (const { title, after } of games) {
-    await expect(facts(page, title)).toHaveText(["Backlog", ...(after == null ? [] : [`OpenCritic ${after}`]), "PC"]);
+    await expect(facts(page, title)).toHaveText(["Backlog", ...(after == null ? [] : [`OpenCritic ${after}`])]);
   }
 });
 
@@ -106,6 +108,7 @@ const input = (dialog: Locator, label: string) => dialog.getByLabel(label, { exa
 async function openEditor(page: Page, values: Values = {}) {
   await openApp(page, {}, library({ "Zzyx Edit": values }));
   await page.goto("/");
+  await show(page, "List");
   await page.getByRole("button", { name: "Edit Zzyx Edit" }).click();
   return page.getByRole("dialog");
 }
@@ -160,24 +163,29 @@ test("a typed score is saved from 0 to 100 as it is, and no other", async ({ pag
     expect(await saved(page, "ocScore")).toEqual({ "Zzyx Edit": [null, null] });
   }
   for (const typed of [0, 3.7]) {
-    if (!(await dialog.isVisible())) await page.getByRole("button", { name: "Edit Zzyx Edit" }).click();
+    if (!(await dialog.isVisible())) {
+      await show(page, "List");
+      await page.getByRole("button", { name: "Edit Zzyx Edit" }).click();
+    }
     await field.fill(String(typed));
     await save(dialog);
     expect(await saved(page, "ocScore")).toEqual({ "Zzyx Edit": [typed, typed] });
-    await expect(facts(page, "Zzyx Edit")).toHaveText(["Backlog", `OpenCritic ${typed}`, "PC"]);
+    await show(page, "Covers");
+    await expect(facts(page, "Zzyx Edit")).toHaveText(["Backlog", `OpenCritic ${typed}`]);
   }
 });
 
-const RAWG: Record<string, { game: Required<RawgGame>; mc: string | null; score: string; hours: string }> = {
-  "Zzyx Zero": { game: { metacritic: 0, rating: 4.2, playtime: 0 }, mc: null, score: "84", hours: "-" },
-  "Zzyx Minus": { game: { metacritic: -1, rating: 4.2, playtime: -1 }, mc: null, score: "84", hours: "-" },
-  "Zzyx Above": { game: { metacritic: 105, rating: 4.2, playtime: 6 }, mc: null, score: "84", hours: "6h" },
-  "Zzyx Fine": { game: { metacritic: 74, rating: 4.2, playtime: 6 }, mc: "MC 74", score: "74", hours: "6h" },
-  "Zzyx Unrated": { game: { metacritic: 105, rating: 0, playtime: 0 }, mc: null, score: "-", hours: "-" },
+const RAWG: Record<string, { game: Required<RawgGame>; mc: string | null; score: string | null; hours: string | null }> = {
+  "Zzyx Zero": { game: { metacritic: 0, rating: 4.2, playtime: 0 }, mc: null, score: "84", hours: null },
+  "Zzyx Minus": { game: { metacritic: -1, rating: 4.2, playtime: -1 }, mc: null, score: "84", hours: null },
+  "Zzyx Above": { game: { metacritic: 105, rating: 4.2, playtime: 6 }, mc: null, score: "84", hours: "6 h" },
+  "Zzyx Fine": { game: { metacritic: 74, rating: 4.2, playtime: 6 }, mc: "MC 74", score: "74", hours: "6 h" },
+  "Zzyx Unrated": { game: { metacritic: 105, rating: 0, playtime: 0 }, mc: null, score: null, hours: null },
 };
 const TITLES = Object.keys(RAWG);
-const detail = (page: Page, label: string) =>
-  page.getByRole("main").locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+const details = (page: Page, title: string) => page.getByRole("complementary", { name: `${title} details` });
+/** The one critic score of the details, with its source. */
+const critic = (page: Page, title: string) => details(page, title).locator("dl > div").filter({ hasText: /^(Metacritic|OpenCritic|RAWG)/ });
 
 for (const from of ["asked now", "saved before"] as const) {
   const rawg = from === "asked now" ? Object.fromEntries(TITLES.map((title) => [title, RAWG[title].game])) : {};
@@ -198,9 +206,9 @@ for (const from of ["asked now", "saved before"] as const) {
       await card(page, title).getByRole("button", { name: title, exact: true }).click();
       // RAWG is asked at most once a second, and the details ask it four things. The link is there once it has answered.
       await expect(page.getByRole("link", { name: "Open on RAWG" })).toBeVisible({ timeout: 15_000 });
-      await expect(detail(page, "Critic score")).toHaveText(score === "-" ? "-" : `${score} (RAWG)`);
-      await expect(detail(page, "Time to beat")).toHaveText(hours);
-      await expect(detail(page, "TTB source")).toHaveText(hours === "-" ? "-" : "RAWG");
+      await expect(critic(page, title)).toHaveText(score == null ? [] : [`RAWG${score}`]);
+      await expect(details(page, title).getByText(/ to beat$/)).toHaveText(hours == null ? [] : [`${hours} to beat`]);
+      await expect(details(page, title).getByText("From RAWG", { exact: true })).toHaveCount(hours == null ? 0 : 1);
     }
     expect(await saved(page, "ttbMedianMainH")).toEqual(Object.fromEntries(TITLES.map((title) => [title, [null, null]])));
   });
@@ -238,7 +246,7 @@ for (const known of [false, true]) {
     const before = { ocScore: 80, ttbMedianMainH: 33 };
     if (known) await putRows(page, library(Object.fromEntries(CELLS.map((_, n) => [`Zzyx File ${n}`, before]))));
     await page.goto("/");
-    await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).first().click();
+    await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).first().click();
     await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({ name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(FILE) });
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: "Continue", exact: true }).click();
@@ -260,7 +268,7 @@ for (const known of [false, true]) {
     await page.goto("/");
     for (const [n, [score, hours]] of after.entries()) {
       await expect(facts(page, `Zzyx File ${n}`)).toHaveText(
-        ["Backlog", ...(hours == null ? [] : [`${hours} h to beat`]), ...(score == null ? [] : [`OpenCritic ${score}`]), "PC"],
+        [hours == null ? "Backlog" : `${hours} h to beat`, ...(score == null ? [] : [`OpenCritic ${score}`])],
       );
     }
   });
@@ -276,7 +284,7 @@ for (const { scores, line } of [
   test(`scores above 100 are one line, ${scores.length} in the file from ${scores[0]}, beside what is not understood`, async ({ page }) => {
     await page.route(/^https?:\/\/(?!127\.0\.0\.1)/, (route) => route.abort());
     await openEmptyApp(page);
-    await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).first().click();
+    await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).first().click();
     const rows = [...scores.map((score, n) => `Zzyx ${n},PC,5,${score}`), "Zzyx Odd,Toaster,cheap,61"];
     await page.locator('input[type="file"][accept=".csv,.json"]').setInputFiles({
       name: "games.csv", mimeType: "text/csv", buffer: Buffer.from(["Title,Platform,Price,OpenCritic score", ...rows].join("\n")),
@@ -311,5 +319,7 @@ test("a restored backup holds impossible values as they are in its file", async 
   const { identities, library: entries } = comparable(await dumpStores(page));
   expect({ identities, library: entries }).toEqual(comparable(rows as never));
   await page.goto("/");
-  await expect(facts(page, "Zzyx Above")).toHaveText(["Backlog", "0 h to beat", "OpenCritic 105", "PC"]);
+  await expect(facts(page, "Zzyx Above")).toHaveText(["0 h to beat", "OpenCritic 105"]);
+  await card(page, "Zzyx Above").getByRole("button", { name: "Zzyx Above", exact: true }).click();
+  await expect(details(page, "Zzyx Above").getByText("0 h to beat", { exact: true })).toBeVisible();
 });

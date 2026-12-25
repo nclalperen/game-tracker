@@ -1,13 +1,14 @@
 import { memo, useId } from "react";
-import { NO_CURRENCY, NOT_SURE, USUAL_CURRENCIES, type FileWord } from "@tracker/core";
-import { STATUSES } from "@/ui/library/rows";
+import { NO_CURRENCY, NOT_SURE, USUAL_CURRENCIES, type FileWord, type Status } from "@tracker/core";
 import { currencyName, currencyOptions } from "@/utils/currency";
 
 type Option = { value: string; label: string };
 
 const FIELD_LABELS: Record<FileWord["field"], string> = { status: "Status", currencyCode: "Currency" };
 const NOT_SURE_OPTION: Option = { value: NOT_SURE, label: "Not sure" };
-const STATUS_OPTIONS: Option[] = [NOT_SURE_OPTION, ...STATUSES.map((status) => ({ value: status, label: status }))];
+/** Its own order, not the one of the shelves in the library: the most usual meaning first. */
+const STATUS_ORDER: Status[] = ["Backlog", "Playing", "Beaten", "Abandoned", "Wishlist", "Owned"];
+const STATUS_OPTIONS: Option[] = [NOT_SURE_OPTION, ...STATUS_ORDER.map((status) => ({ value: status, label: status }))];
 
 let currencies: Option[] | undefined;
 
@@ -136,8 +137,9 @@ const WordLine = memo(function WordLine({
       <p className="min-w-0 [overflow-wrap:anywhere]">
         <span id={`${id}-name`}>{name}</span>: <span id={`${id}-facts`}>{facts}</span>
       </p>
+      {/* The scroll margin keeps the whole focus ring in sight at the edge of the list. */}
       <select
-        className="select !px-2 !py-1"
+        className="select scroll-my-1.5 !px-2 !py-1"
         aria-labelledby={`${id}-name`}
         aria-describedby={`${id}-facts`}
         value={value}

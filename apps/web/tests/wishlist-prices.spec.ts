@@ -188,7 +188,7 @@ test("a wishlist sync after Update Steam prices still brings its newer price", a
   await openWishlist(page, { Celeste: "$2.37" });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "Import games" }).click();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByRole("button", { name: "Sync wishlist" }).click();
   await expect(page.getByText("Synced 1 items")).toBeVisible();
   await openWishlist(page, { Celeste: "$1.11" });

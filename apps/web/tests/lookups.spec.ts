@@ -193,9 +193,10 @@ for (const [answer, fullPrice, row] of [
 
     await page.goto("/");
     const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere sale" });
+    const details = page.getByRole("complementary", { name: "Zzyx Nowhere sale details" });
     await card.getByRole("button", { name: "Zzyx Nowhere sale", exact: true }).click();
-    const now = card.locator("dl > div").filter({ hasText: "Steam price now" });
-    await expect(now.locator("dd")).toHaveText("$59.99");
+    const now = details.locator("dl > div").filter({ hasText: "Price now" });
+    await expect(now.locator("dd")).toHaveText(/^\$59\.99(, 75% off)?$/);
     await expect.poll(() => timesAsked(page, "steam_get_price")).toBeGreaterThan(0);
     await page.waitForTimeout(300); // Time to store an answer that should have been left out.
     await expect.poll(() => steamPrices(page)).toEqual({ 10: row });
@@ -256,11 +257,13 @@ test("every Steam price is asked for in the region from Settings, and only there
   await addGames(page, [{ id: "opened", appid: 40 }]);
   await page.goto("/");
   const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere opened" });
+  const details = page.getByRole("complementary", { name: "Zzyx Nowhere opened details" });
   await card.getByRole("button", { name: "Zzyx Nowhere opened", exact: true }).click();
-  const now = card.locator("dl > div").filter({ hasText: "Steam price now" });
-  await expect(now.locator("dd")).toHaveText("$2.37");
+  const now = details.locator("dl > div").filter({ hasText: "Price now" });
+  await expect(now.locator("dd")).toHaveText("$2.37, 75% off");
   expect(new Set(await asked(page))).toEqual(new Set(["steam_get_price 40 tr"]));
 
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByRole("button", { name: "Edit Zzyx Nowhere free" }).click();
   const dialog = page.getByRole("dialog", { name: "Edit Zzyx Nowhere free" });
   await dialog.getByRole("button", { name: "Steam price", exact: true }).click();

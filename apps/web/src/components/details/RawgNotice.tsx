@@ -1,10 +1,11 @@
+import { Link } from "react-router-dom";
 import KeyPrompt from "@/components/KeyPrompt";
 import type { RawgStatus } from "./types";
 
 const MESSAGES: Partial<Record<RawgStatus, string>> = {
-  loading: "Looking for screenshots and a description…",
-  off: "RAWG is turned off in Settings, so screenshots and descriptions are not loaded.",
-  failed: "RAWG did not answer, so screenshots and descriptions may be missing.",
+  loading: "Looking for a description and pictures…",
+  off: "RAWG is turned off, so there is no description and there are no pictures.",
+  failed: "RAWG did not answer, so the description and pictures may be missing.",
 };
 
 /** Says why online details are missing, without getting in the way of local data. */
@@ -40,12 +41,17 @@ export default function RawgNotice({
   }
   const message = hasSavedData ? null : MESSAGES[status];
   return (
-    <div role="status" className={message ? "flex flex-wrap items-center gap-3 text-sm text-zinc-600" : "sr-only"}>
-      {message ? <p>{message}</p> : null}
+    <div role="status" className={message ? "flex items-center gap-3 rounded-[0.625rem] bg-fill px-3.5 py-2 text-sm" : "sr-only"}>
+      {message ? <p className="flex-1 py-1.5">{message}</p> : null}
       {message && status === "failed" ? (
-        <button type="button" className="btn-ghost" onClick={onRetry}>
+        <button type="button" className="min-h-11 whitespace-nowrap font-bold underline" onClick={onRetry}>
           Try again
         </button>
+      ) : null}
+      {message && status === "off" ? (
+        <Link to="/settings" className="inline-flex min-h-11 items-center whitespace-nowrap font-bold underline">
+          Settings
+        </Link>
       ) : null}
     </div>
   );

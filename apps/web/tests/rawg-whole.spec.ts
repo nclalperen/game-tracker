@@ -117,25 +117,30 @@ async function lookUp(page: Page, ...titles: string[]) {
 
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
+const details = (page: Page) => page.getByRole("complementary", { name: `${TITLE} details` });
 async function openDetails(page: Page, title: string) {
   await card(page, title).getByRole("button", { name: title, exact: true }).click();
-  await expect(page.getByRole("main").getByText("Library snapshot")).toBeVisible();
+  await expect(details(page).getByRole("heading", { level: 2, name: title, exact: true })).toBeVisible();
 }
 
-const fact = (page: Page, label: string) =>
-  page.getByRole("main").locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
-const overview = (page: Page, label: string) => page.getByRole("tabpanel").getByRole("heading", { name: label, exact: true }).locator("+ *");
+const length = (page: Page) => details(page).getByRole("heading", { name: / to beat$/ });
+const panel = (page: Page) => details(page).getByRole("tabpanel");
+/** The description stands above the facts, without a heading of its own. */
+const description = (page: Page) => panel(page).locator("div:has(+ dl)");
+const about = (page: Page, label: string) =>
+  panel(page).locator("dl > div").filter({ has: page.getByText(label, { exact: true }) }).locator("dd");
+const store = (page: Page, name: RegExp) => panel(page).getByRole("link", { name });
 
 /** The details show all that RAWG said. */
 async function expectAll(page: Page, name = TITLE) {
-  await expect(fact(page, "Time to beat")).toHaveText("46h", { timeout: 15_000 });
-  await expect(fact(page, "TTB source")).toHaveText("RAWG");
-  await page.getByRole("tab", { name: "Overview" }).click();
-  await expect(overview(page, "Overview")).toHaveText(`About ${name}`);
-  await expect(overview(page, "Developers")).toHaveText("Studio");
-  await expect(overview(page, "Release Date")).toHaveText("2015-05-18");
+  await expect(length(page)).toHaveText("46 h to beat", { timeout: 15_000 });
+  await expect(details(page).getByText("From RAWG", { exact: true })).toBeVisible();
+  await page.getByRole("tab", { name: "About" }).click();
+  await expect(description(page)).toHaveText(`About ${name}`);
+  await expect(about(page, "Developer")).toHaveText("Studio");
+  await expect(about(page, "Released")).toHaveText("2015-05-18");
   await page.getByRole("tab", { name: "Stores" }).click();
-  await expect(page.getByRole("tabpanel").locator('a[title^="GOG"]')).toHaveAttribute("href", "https://gog.com");
+  await expect(store(page, /^GOG/)).toHaveAttribute("href", "https://gog.com");
 }
 
 const saved = async (page: Page) => (await dumpStores(page)).rawgGames;
@@ -237,14 +242,14 @@ for (const by of ["a cover", "the details"]) {
     });
     // What is shown is what is saved, also right after the answer.
     if (by === "a cover") await openDetails(page, TITLE);
-    await expect(fact(page, "Time to beat")).toHaveText("30h");
-    await page.getByRole("tab", { name: "Overview" }).click();
-    await expect(overview(page, "Overview")).toHaveText("Before");
-    await expect(overview(page, "Developers")).toHaveText("Before");
-    await expect(overview(page, "Publishers")).toHaveText("Before");
-    await expect(overview(page, "Release Date")).toHaveText("2014-01-01");
+    await expect(length(page)).toHaveText("30 h to beat");
+    await page.getByRole("tab", { name: "About" }).click();
+    await expect(description(page)).toHaveText("Before");
+    await expect(about(page, "Developer")).toHaveText("Before");
+    await expect(about(page, "Publisher")).toHaveText("Before");
+    await expect(about(page, "Released")).toHaveText("2014-01-01");
     await page.getByRole("tab", { name: "Stores" }).click();
-    await expect(page.getByRole("tabpanel").locator('a[title^="Steam"]')).toHaveAttribute("href", "https://store.steampowered.com/app/1");
+    await expect(store(page, /^Steam/)).toHaveAttribute("href", "https://store.steampowered.com/app/1");
   });
 }
 
@@ -268,7 +273,7 @@ for (const by of ["a cover", "the details"]) {
       { id: 5, name: "GOG", url: null, domain: "gog.com" }, stores[1], { id: 11, name: "Epic Games", url: null, domain: null },
     ]);
     await page.getByRole("tab", { name: "Stores" }).click();
-    const links = page.getByRole("tabpanel").locator("a");
+    const links = panel(page).locator("a");
     await expect(links).toHaveCount(3);
     expect(await links.evaluateAll((all) => all.map((link) => link.getAttribute("href")))).toEqual(["https://gog.com", stores[1].url, null]);
   });

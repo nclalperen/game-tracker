@@ -9,14 +9,18 @@ const plans = (page: Page) => page.getByRole("region", { name: "Saved plans" });
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
-/** Opens a game in the Library, its first copy when there are several, and returns its planner. */
+const details = (page: Page, title: string) => page.getByRole("complementary", { name: `${title} details` });
+
+/** Opens a game in the Library and returns its planner. The hours left stand above it, in the details. */
 async function openPlanner(page: Page, title: string) {
   await page.goto("/");
-  const game = card(page, title).first();
-  await game.getByRole("button", { name: title, exact: true }).click();
-  await expect(game.getByText("You paid")).toBeVisible();
-  return game.locator(".details-section").filter({ hasText: "Finish planner" });
+  await card(page, title).getByRole("button", { name: title, exact: true }).click();
+  await expect(details(page, title).getByRole("heading", { level: 2, name: title })).toBeVisible();
+  return plan(page);
 }
+
+const hoursLine = (page: Page, title: string, text: string) =>
+  expect(details(page, title).getByRole("heading", { name: text, exact: true })).toBeVisible();
 
 /** The saved plans as the database holds them: ticked sittings carry an x. */
 const storedPlans = (page: Page) =>
@@ -90,9 +94,11 @@ test("the Library plans with the chosen time, like Suggestions", async ({ page }
   await expect(plan(page)).toContainText("2 sittings to finish");
 
   const planner = await openPlanner(page, "Inside");
-  await expect(planner).toContainText("2 sittings, about 3.5 h in all.");
-  await expect(planner).toContainText("sittings of up to 2 h, the time set on Suggestions");
-  await planner.getByRole("button", { name: "Build plan" }).click();
+  await expect(planner).toContainText("2 sittings to finish");
+  await hoursLine(page, "Inside", "3.5 h to beat");
+  await expect(details(page, "Inside")).toContainText("sittings of up to 2 h, the time set on Suggestions");
+  await details(page, "Inside").getByRole("button", { name: "Use this plan" }).click();
+  await expect(planner).toContainText("0 of 2 sittings done");
   await expect(planner.getByRole("listitem")).toContainText(["2 h", "1 h 30 min"]);
   expect(await storedPlans(page)).toEqual(["id-in 120 90"]);
 });
@@ -104,51 +110,56 @@ test("the Library counts recorded play sessions", async ({ page }) => {
   });
   await expect(plan(page)).toContainText("3 sittings to finish");
   const planner = await openPlanner(page, "Inside");
-  await expect(planner).toContainText("3 sittings, about 7 h in all.");
+  await expect(planner).toContainText("3 sittings to finish");
+  await hoursLine(page, "Inside", "7 h left");
 });
 
 test("the Library counts only open sittings, and a new plan keeps the ticked ones", async ({ page }) => {
   await openSuggestions(page, [INSIDE]);
   const planner = await openPlanner(page, "Inside");
-  await planner.getByRole("button", { name: "Build plan" }).click();
+  await details(page, "Inside").getByRole("button", { name: "Use this plan" }).click();
   await planner.getByLabel("Sitting 1").check();
-  await expect(planner).toContainText("1 of 4 sittings done, about 2.5 h left.");
+  await expect(planner).toContainText("1 of 4 sittings done");
+  await hoursLine(page, "Inside", "2.5 h left");
 
   await planner.getByRole("button", { name: "Start a new plan" }).click();
-  await expect(planner).toContainText("1 of 4 sittings done, about 2.5 h left.");
+  await expect(planner).toContainText("1 of 4 sittings done");
+  await hoursLine(page, "Inside", "2.5 h left");
   await expect(planner.getByLabel("Sitting 1")).toBeChecked();
   expect(await storedPlans(page)).toEqual(["id-in x60 60 60 30"]);
 
   page.once("dialog", (prompt) => prompt.accept());
   await planner.getByRole("button", { name: "Remove plan" }).click();
-  await expect(planner).toContainText("4 sittings, about 3.5 h in all.");
+  await expect(planner).toContainText("4 sittings to finish");
+  await hoursLine(page, "Inside", "3.5 h to beat");
   expect(await storedPlans(page)).toEqual([]);
 });
 
 test("an open planner follows a change to the game", async ({ page }) => {
   await openSuggestions(page, [INSIDE]);
   const planner = await openPlanner(page, "Inside");
-  await expect(planner).toContainText("4 sittings, about 3.5 h in all.");
-  await page.getByRole("button", { name: "Edit Inside" }).click();
+  await expect(planner).toContainText("4 sittings to finish");
+  await hoursLine(page, "Inside", "3.5 h to beat");
+  await details(page, "Inside").getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByLabel("Hours to beat", { exact: true }).fill("6");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(planner).toContainText("6 sittings, about 6 h in all.");
+  await expect(planner).toContainText("6 sittings to finish");
+  await hoursLine(page, "Inside", "6 h to beat");
 });
 
 test("deleting the last copy of a game deletes its plan", async ({ page }) => {
-  page.on("dialog", (prompt) => prompt.accept());
   await openSuggestions(page, [INSIDE, { ...INSIDE, id: "in2", identityId: "id-in", memberId: "two" }, HADES], {
     plans: [savedPlan("in", [60, 60], 1), savedPlan("h", [60, 60])],
   });
-  await page.goto("/");
   const remove = async () => {
-    await page.getByRole("button", { name: "Edit Inside" }).first().click();
+    await openPlanner(page, "Inside");
+    await details(page, "Inside").getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByRole("button", { name: "Delete game" }).click();
+    await page.getByRole("dialog", { name: "Delete Inside?" }).getByRole("button", { name: "Delete" }).click();
     await expect(page.getByText("Inside deleted.")).toBeVisible();
   };
   await remove();
   expect((await storedPlans(page)).length).toBe(2);
-  await page.reload();
   await remove();
   expect(await storedPlans(page)).toEqual(["id-h 60 60"]);
 });
@@ -187,13 +198,14 @@ async function expectLongPlayedUnplanned(page: Page) {
 
   const planner = await openPlanner(page, "Long Played");
   const setLength = async (hours: string) => {
-    await page.getByRole("button", { name: "Edit Long Played" }).first().click();
+    await details(page, "Long Played").getByRole("button", { name: "Edit", exact: true }).click();
     await page.getByLabel("Hours to beat", { exact: true }).fill(hours);
     await page.getByRole("button", { name: "Save", exact: true }).click();
   };
   // A length that leaves time makes the planner appear, so its absence later means something.
   await setLength("10");
-  await expect(planner).toContainText("4 sittings, about 3.5 h in all.");
+  await expect(planner).toContainText("4 sittings to finish");
+  await hoursLine(page, "Long Played", "3.5 h left");
   await setLength("3");
   await expect(planner).toHaveCount(0);
 }
@@ -203,11 +215,59 @@ test("beside an abandoned copy, the Library plans the copy Suggestions plans", a
   await expect(plan(page)).toContainText("10 sittings to finish");
 
   const planner = await openPlanner(page, "Left Behind");
-  await expect(planner).toContainText("10 sittings, about 10 h in all.");
-  await planner.getByRole("button", { name: "Build plan" }).click();
-  await expect(planner).toContainText("0 of 10 sittings done, about 10 h left.");
+  await expect(planner).toContainText("10 sittings to finish");
+  await hoursLine(page, "Left Behind", "10 h to beat");
+  await details(page, "Left Behind").getByRole("button", { name: "Use this plan" }).click();
+  await expect(planner).toContainText("0 of 10 sittings done");
   await page.goto("/suggestions");
   await expect(plan(page)).toContainText("0 of 10 sittings done");
+});
+
+// Two people's copies of a 10 h game, played for a different time.
+for (const [name, one, two, hoursLeft] of [
+  ["both playing, 1 h and 4 h", { status: "Playing", playedMinutes: 60 }, { status: "Playing", playedMinutes: 240 }, 6],
+  ["playing 0 h, backlog 5 h", { status: "Playing", playedMinutes: 0 }, { status: "Backlog", playedMinutes: 300 }, 5],
+  ["backlog 0 h, owned 5 h", { status: "Backlog", playedMinutes: 0 }, { status: "Owned", playedMinutes: 300 }, 5],
+  ["owned 1 h, backlog 0 h", { status: "Owned", playedMinutes: 60 }, { status: "Backlog", playedMinutes: 0 }, 9],
+  ["both backlog, 1 h and 5 h", { status: "Backlog", playedMinutes: 60 }, { status: "Backlog", playedMinutes: 300 }, 5],
+] as const) {
+  test(`two copies, ${name}: the details show the same hours as the plan and Suggestions`, async ({ page }) => {
+    await openSuggestions(page, shared("two", "Two Copies", 10, one, two));
+    const topPick = page.getByRole("region", { name: "Top pick" });
+    await expect(topPick).toContainText(`about ${hoursLeft} h left`);
+    await expect(plan(page)).toContainText(`${hoursLeft} sittings to finish`);
+
+    const planner = await openPlanner(page, "Two Copies");
+    await expect(planner).toContainText(`${hoursLeft} sittings to finish`);
+    await hoursLine(page, "Two Copies", `${hoursLeft} h left`);
+    await expect(details(page, "Two Copies")).toContainText(`${10 - hoursLeft} h of 10 h played`);
+
+    await details(page, "Two Copies").getByRole("button", { name: "Use this plan" }).click();
+    await planner.getByLabel("Sitting 1").check();
+    await expect(planner).toContainText(`1 of ${hoursLeft} sittings done`);
+    await hoursLine(page, "Two Copies", `${hoursLeft - 1} h left`);
+    await page.goto("/suggestions");
+    await expect(topPick).toContainText(`about ${hoursLeft - 1} h left`);
+    await expect(plan(page)).toContainText(`1 of ${hoursLeft} sittings done`);
+  });
+}
+
+test("play time that only Steam's own table has counts neither in the details nor in the plan", async ({ page }) => {
+  const steamid = "76561190000000001";
+  await openSuggestions(page, [{ ...INSIDE, hoursToBeat: 10 }], {
+    identities: [{ id: "id-in", title: "Inside", platform: "PC", ttbMedianMainH: 10, appid: 77 }],
+    settings: [{ key: "steam.myId", value: steamid }],
+    steamOwned: [
+      { steamid, appid: 77, name: "Inside", playtimeForeverMin: 300, hasVisibleStats: false, lastFetchedISO: new Date().toISOString() },
+    ],
+  });
+  await expect(plan(page)).toContainText("10 sittings to finish");
+  const planner = await openPlanner(page, "Inside");
+  await expect(planner).toContainText("10 sittings to finish");
+  await hoursLine(page, "Inside", "10 h to beat");
+  await details(page, "Inside").getByRole("button", { name: "Use this plan" }).click();
+  await planner.getByLabel("Sitting 1").check();
+  await hoursLine(page, "Inside", "9 h left");
 });
 
 test("beside a beaten copy, a game played past its length has no plan in either place", async ({ page }) => {
@@ -279,4 +339,18 @@ test("a finished game with a fully ticked plan is not asked about again", async 
   await expect(plan(page)).not.toContainText("Did you finish the game?");
   await expect(plan(page).getByRole("button", { name: "Mark as finished" })).toHaveCount(0);
   await expect(plan(page).getByRole("button", { name: "Start a new plan from today" })).toBeVisible();
+});
+
+test("the Library shows the plan of a finished game too, and it can be removed there", async ({ page }) => {
+  page.on("dialog", (prompt) => prompt.accept());
+  await openSuggestions(page, [{ ...INSIDE, hoursToBeat: 2 }], { plans: [savedPlan("in", [60, 60], 1)] });
+  const planner = await openPlanner(page, "Inside");
+  await planner.getByLabel("Sitting 2").check();
+  await hoursLine(page, "Inside", "The whole plan is done");
+  await planner.getByRole("button", { name: "Mark as finished" }).click();
+  await expect(planner).toContainText("That's the whole plan, and you've finished the game.");
+  await expect(details(page, "Inside").getByRole("combobox", { name: "Status" })).toHaveValue("Beaten");
+  await planner.getByRole("button", { name: "Remove plan" }).click();
+  await expect(planner).toHaveCount(0);
+  expect(await storedPlans(page)).toEqual([]);
 });

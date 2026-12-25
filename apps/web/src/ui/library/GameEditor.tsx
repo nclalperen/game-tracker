@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { flags, formatMinutes, normalizeTitle, type Status } from "@tracker/core";
 import Modal from "@/components/Modal";
 import { DataInspector } from "@/components/DataInspector";
@@ -8,9 +8,11 @@ import { fetchOpenCriticScore, isTauri } from "@/desktop/bridge";
 import { useHLTB } from "@/hooks/useHLTB";
 import { useIGDB } from "@/hooks/useIGDB";
 import { currencyOptions, formatMoney } from "@/utils/currency";
+import Field from "@/ui/Field";
+import { confirmAction, showToast } from "@/ui/dialogs";
 import { invalidateGameDetails } from "./detailsModule";
 import { describeFailure, Offer, parseAppId, useEditing, WithOffers, type Draft, type Found } from "./editing";
-import { notifyLibraryChanged, STATUSES, type Row } from "./rows";
+import { reloadLibrary, STATUSES, type Row } from "./rows";
 import { findSteamPlaytime, findSteamPrice } from "./steamSync";
 
 function NumberField({
@@ -25,7 +27,7 @@ function NumberField({
   onChange: (value: number | null) => void;
 }) {
   return (
-    <Labelled label={label}>
+    <Field label={label}>
       <input
         className="input"
         type="number"
@@ -35,16 +37,7 @@ function NumberField({
         value={value ?? ""}
         onChange={(event) => onChange(event.target.value === "" ? null : event.target.valueAsNumber)}
       />
-    </Labelled>
-  );
-}
-
-function Labelled({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="flex min-w-0 flex-col gap-1 text-sm font-medium">
-      {label}
-      {children}
-    </label>
+    </Field>
   );
 }
 
@@ -53,11 +46,10 @@ const NO_APP_ID = "Enter a Steam app ID or the address of a Steam store page.";
 type EditorProps = {
   row: Row;
   onClose: () => void;
-  onNotify: (message: string) => void;
 };
 
 /** Edits one library entry. Mount it with a `key` so a different entry starts from its own values. */
-export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
+export default function GameEditor({ row, onClose }: EditorProps) {
   const { identity } = row;
   const title = identity?.title?.trim() ?? "";
   const editing = useEditing(row);
@@ -170,7 +162,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
   const leave = () => {
     onClose();
     void db.library.get(row.id).then((entry) => {
-      if (!entry) notifyLibraryChanged();
+      if (!entry) void reloadLibrary();
     });
   };
 
@@ -180,7 +172,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
     if (editing.appIdChanged && !identity) return setMessage("This entry is not linked to a game.");
     try {
       if (!(await editing.save())) {
-        onNotify(`${title || "This game"} is no longer in your library, so nothing was saved.`);
+        showToast(`${title || "This game"} is no longer in your library, so nothing was saved.`);
         return leave();
       }
     } catch (error) {
@@ -188,13 +180,19 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
       return setMessage("The game could not be saved. Try again.");
     }
     invalidateGameDetails(row.identityId);
-    notifyLibraryChanged();
-    onNotify(`${title || "Game"} saved.`);
+    void reloadLibrary();
+    showToast(`${title || "Game"} saved.`);
     onClose();
   };
 
   const remove = async () => {
-    if (!confirm(`Delete "${title || "this game"}" from your library?`)) return;
+    const confirmed = await confirmAction({
+      title: `Delete ${title || "this game"}?`,
+      text: "It leaves your library, along with its price and status. This can't be undone.",
+      action: "Delete",
+      danger: true,
+    });
+    if (!confirmed) return;
     await db.transaction("rw", db.library, db.plans, async () => {
       await db.library.delete(row.id);
       // The plan belongs to the game, so it stays while another copy does.
@@ -202,8 +200,8 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
       if (copies === 0) await db.plans.where("identityId").equals(row.identityId).delete();
     });
     invalidateGameDetails(row.identityId);
-    notifyLibraryChanged();
-    onNotify(`${title || "Game"} deleted.`);
+    void reloadLibrary();
+    showToast(`${title || "Game"} deleted.`);
     onClose();
   };
 
@@ -235,7 +233,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
             }}
             onUse={takeFound}
           >
-          <Labelled label="Status">
+          <Field label="Status">
             <select
               className="select"
               value={draft.status}
@@ -245,10 +243,10 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
                 <option key={status}>{status}</option>
               ))}
             </select>
-          </Labelled>
+          </Field>
           <NumberField label="Hours to beat" value={draft.hours} onChange={(hours) => patch({ hours })} />
           <NumberField label="Price you paid" value={draft.price} onChange={(price) => patch({ price })} />
-          <Labelled label="Currency">
+          <Field label="Currency">
             <select
               className="select"
               value={draft.currency}
@@ -261,7 +259,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
                 </option>
               ))}
             </select>
-          </Labelled>
+          </Field>
           <NumberField label="OpenCritic score" max={100} value={draft.openCritic} onChange={(openCritic) => patch({ openCritic })} />
           <NumberField label="Metacritic score" max={100} value={draft.metacritic} onChange={(metacritic) => patch({ metacritic })} />
           </WithOffers>
@@ -274,7 +272,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
               <button
                 key={name}
                 type="button"
-                className="btn-ghost border-[color:var(--color-border)] text-sm"
+                className="btn-ghost !text-sm"
                 disabled={Boolean(off) || busy != null || !title}
                 onClick={run(name, task)}
               >
@@ -288,9 +286,9 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
 
         <div className="flex flex-wrap items-end gap-2">
           <div className="min-w-0 flex-1 basis-56">
-            <Labelled label="Steam app ID or store address">
+            <Field label="Steam app ID or store address">
               <input className="input" value={appidInput} onChange={(event) => setAppidInput(event.target.value)} />
-            </Labelled>
+            </Field>
           </div>
         </div>
 
@@ -305,7 +303,7 @@ export default function GameEditor({ row, onClose, onNotify }: EditorProps) {
           <button type="button" className="btn-ghost" onClick={leave}>
             Cancel
           </button>
-          <button type="button" className="btn-ghost ml-auto !text-red-700 dark:!text-red-300" onClick={remove}>
+          <button type="button" className="btn-ghost ml-auto !text-danger" onClick={remove}>
             Delete game
           </button>
         </div>

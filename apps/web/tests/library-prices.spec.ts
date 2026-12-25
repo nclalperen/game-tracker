@@ -24,13 +24,19 @@ async function openGames(page: Page, games: Record<string, Paid>, usualCurrency?
 const card = (page: Page, title: string) =>
   page.getByRole("article").filter({ has: page.getByRole("button", { name: title, exact: true }) });
 
+/** Opens a game from the grid and returns its details beside it. */
+async function openDetails(page: Page, title: string) {
+  await card(page, title).getByRole("button", { name: title, exact: true }).click();
+  return page.getByRole("complementary", { name: `${title} details` });
+}
+
 const saved = async (page: Page, title: string) => {
   const row = (await dumpStores(page)).library.find((entry) => entry.id === title);
   return [row?.status, row?.price ?? null, row?.priceTRY ?? null, row?.currencyCode ?? null];
 };
 
 async function edit(page: Page, title: string, change: (dialog: ReturnType<Page["getByRole"]>) => Promise<unknown>) {
-  await page.getByRole("button", { name: `Edit ${title}` }).click();
+  await (await openDetails(page, title)).getByRole("button", { name: "Edit", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: `Edit ${title}` });
   await change(dialog);
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
@@ -41,7 +47,7 @@ test("a new price takes the currency for new prices, and another one can be chos
   await openGames(page, { First: {}, Second: {} }, "EUR");
   await edit(page, "First", (dialog) => dialog.getByLabel("Price you paid").fill("15"));
   expect(await saved(page, "First")).toEqual(["Backlog", 15, 15, "EUR"]);
-  await expect(card(page, "First").getByText("€15", { exact: true })).toBeVisible();
+  await expect(page.getByRole("complementary").getByText("€15", { exact: true })).toBeVisible();
 
   await edit(page, "Second", async (dialog) => {
     await dialog.getByLabel("Price you paid").fill("20");
@@ -60,7 +66,7 @@ test("changing only the status adds no price and no currency", async ({ page }) 
   expect(await saved(page, "Pounds")).toEqual(["Playing", 10, 10, "GBP"]);
 });
 
-test("prices show their own sign, on the card, in the table and in the details", async ({ page }) => {
+test("prices show their own sign, in the details and in the list", async ({ page }) => {
   const shown = { Euro: "€15", Pound: "£10.50", Yen: "¥5,990", Lira: "₺299", Dollar: "$20", Unknown: "42.50 (no currency)" };
   await openGames(page, {
     Euro: { price: 15, currencyCode: "EUR" },
@@ -71,15 +77,12 @@ test("prices show their own sign, on the card, in the table and in the details",
     Unknown: { price: 42.5 },
   });
   for (const [title, price] of Object.entries(shown)) {
-    await expect(card(page, title).getByText(price, { exact: true })).toBeVisible();
+    await expect((await openDetails(page, title)).locator("dd").getByText(price, { exact: true })).toBeVisible();
   }
-  for (const title of ["Euro", "Unknown"] as const) {
-    const open = card(page, title).getByRole("button", { name: title, exact: true });
-    await open.click();
-    await expect(card(page, title).locator("dd").getByText(shown[title], { exact: true })).toBeVisible();
-    await open.click();
-  }
-  await page.getByRole("button", { name: "Show as table" }).click();
+  await page.getByRole("button", { name: "Set currency" }).click();
+  await expect(page.getByRole("dialog", { name: "Edit Unknown" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "List", exact: true }).click();
   for (const price of Object.values(shown)) {
     await expect(page.getByRole("cell", { name: price, exact: true })).toBeVisible();
   }
@@ -99,7 +102,11 @@ async function openSteamGame(page: Page, final: number) {
 }
 
 const steamPriceNow = (page: Page, title: string) =>
-  card(page, title).locator("dl > div").filter({ hasText: "Steam price now" }).locator("dd");
+  page
+    .getByRole("complementary", { name: `${title} details` })
+    .locator("dl > div")
+    .filter({ hasText: "Price now" })
+    .locator("dd");
 
 test("a Steam price saved as 499 shows as $4.99 in the details", async ({ page }) => {
   await openSteamGame(page, 499);
@@ -162,6 +169,7 @@ test("Steam price in Edit only fills the field, and Save keeps it", async ({ pag
   });
   await page.reload();
 
+  await page.getByRole("button", { name: "List", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Edit Portal 2" });
   const lookUp = async () => {
     await page.getByRole("button", { name: "Edit Portal 2" }).click();
@@ -178,7 +186,7 @@ test("Steam price in Edit only fills the field, and Save keeps it", async ({ pag
   expect(await saved(page, "Portal 2")).toEqual(["Backlog", 1.99, 1.99, null]);
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
-  await expect(card(page, "Portal 2").getByText("1.99 (no currency)", { exact: true })).toBeVisible();
+  await expect(page.getByRole("cell", { name: "1.99 (no currency)", exact: true })).toBeVisible();
   expect(await saved(page, "Portal 2")).toEqual(["Backlog", 1.99, 1.99, null]);
 
   await lookUp();
@@ -188,12 +196,12 @@ test("Steam price in Edit only fills the field, and Save keeps it", async ({ pag
 });
 
 for (const [mode, theme] of [["Day", "light"], ["Night", "dark"]]) {
-  test(`Library snapshot can be read in ${mode} mode`, async ({ page }) => {
+  test(`The details can be read in ${mode} mode`, async ({ page }) => {
     await page.addInitScript((theme) => localStorage.setItem("gt.theme", theme), theme);
     await openSteamGame(page, 499);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const snapshot = page.getByRole("heading", { name: "Library snapshot" }).locator("..");
-    await expect(snapshot).toBeVisible();
+    const snapshot = page.getByRole("complementary", { name: "Celeste details" });
+    await expect(steamPriceNow(page, "Celeste")).toBeVisible();
     if (process.env.SNAPSHOT_PICTURE) await snapshot.screenshot({ path: process.env.SNAPSHOT_PICTURE });
 
     const contrasts = await snapshot.evaluate((box) => {
@@ -211,7 +219,7 @@ for (const [mode, theme] of [["Day", "light"], ["Night", "dark"]]) {
         const [r, g, b] = rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4));
         return 0.2126 * r + 0.7152 * g + 0.0722 * b;
       };
-      return [...box.querySelectorAll("h4, dt, dd")].map((element) => {
+      return [...box.querySelectorAll("h2, h3, p, label, dt, dd")].map((element) => {
         const backgrounds: string[] = [];
         for (let at: Element | null = element; at; at = at.parentElement) backgrounds.unshift(getComputedStyle(at).backgroundColor);
         const back = luminance(paint(backgrounds));

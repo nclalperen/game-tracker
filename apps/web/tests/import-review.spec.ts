@@ -12,7 +12,7 @@ const giveFile = (page: Page, content: string, name = "games.csv") =>
 /** Opens the wizard with a file, up to "Map columns". */
 async function chooseFile(page: Page, content: string, name?: string) {
   await page.goto("/");
-  await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+  await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).click();
   await giveFile(page, content, name);
 }
 
@@ -267,14 +267,14 @@ test("games from Steam offer no choice, and show their hours", async ({ page }) 
     await setSetting("steam.myId", "76561197960287930");
   });
   await page.goto("/");
-  await page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+  await page.getByRole("button", { name: /^(Choose a file|Import)$/ }).click();
   await page.getByTitle("Fetch owned games from Steam").click();
   expect(await readTable(page)).toEqual([["Hades", "PC", "Owned", "everyone", "-", "1.5"]]);
   await expect(page.getByText(/file was read as|Read it as/)).toHaveCount(0);
   await back(page);
   await expect(page.getByRole("radio")).toHaveCount(0);
 });
-const openImport = (page: Page) => page.getByRole("button", { name: /^(Choose a file|Import games)$/ }).click();
+const openImport = (page: Page) => page.getByRole("button", { name: /^(Choose a file|Import)$/ }).click();
 const importRows = (page: Page) => page.getByRole("button", { name: "Import rows" });
 const libraryChanged = (page: Page) => page.getByRole("alert").filter({ hasText: "Your library changed in the meantime" });
 
@@ -298,9 +298,10 @@ test("a copy deleted while the window was closed is gone from the review, and th
   await expect(listed(page, "Rows not imported")).toHaveCount(1);
   expect((await readTable(page)).map(([title]) => title)).toEqual(["Fez"]);
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByRole("button", { name: "Edit Doom", exact: true }).first().click();
-  page.once("dialog", (question) => question.accept());
   await page.getByRole("dialog").getByRole("button", { name: "Delete game" }).click();
+  await page.getByRole("dialog", { name: "Delete Doom?" }).getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await openImport(page);
@@ -319,6 +320,7 @@ test("a price changed while the window was closed is the one in the review", asy
   await next(page);
   expect(await readTable(page)).toEqual([["Tunic", "PC", "Owned", "everyone", "€20", "-"]]);
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByRole("button", { name: "Edit Tunic", exact: true }).first().click();
   const editor = page.getByRole("dialog");
   await editor.getByLabel("Price you paid").fill("33");

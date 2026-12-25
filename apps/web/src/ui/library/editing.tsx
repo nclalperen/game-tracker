@@ -4,7 +4,7 @@ import { db, getPriceCurrency } from "@/db";
 import { isMissingKeyError } from "@/state/apiKeys";
 import { isSourceRefused } from "@/utils/sourceErrors";
 import { resetSteamUser } from "./detailsModule";
-import { criticScores, hoursToBeat, type Row } from "./rows";
+import { criticScores, hoursToBeat, type Row, type SavedGame } from "./rows";
 import { nextStatus, saveSteamPlaytime, type SteamPlaytime } from "./steamSync";
 
 export type Draft = {
@@ -61,7 +61,7 @@ const NO_EDIT: Edit = {
   beforeSteamStatus: null,
 };
 
-function savedDraft(row: Row, usualCurrency: string): Draft {
+function savedDraft(row: SavedGame, usualCurrency: string): Draft {
   return {
     status: row.status,
     price: row.price ?? null,
@@ -108,7 +108,7 @@ export function parseAppId(input: string): number | null {
 
 /** The state of the edit window. Nothing reaches the database before `save`. */
 export function useEditing(row: Row) {
-  const [saved, setSaved] = useState(row);
+  const [saved, setSaved] = useState<SavedGame>(row);
   const [usualCurrency, setUsualCurrency] = useState("");
   const [edit, setEdit] = useState(NO_EDIT);
 

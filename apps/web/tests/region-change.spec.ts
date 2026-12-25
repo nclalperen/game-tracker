@@ -95,13 +95,14 @@ test("the details drop an answer for a region that was changed meanwhile", async
   await openOneGame(page);
   await page.reload();
   const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere" });
+  const details = page.getByRole("complementary", { name: "Zzyx Nowhere details" });
   await card.getByRole("button", { name: "Zzyx Nowhere", exact: true }).click();
   // Development mode asks twice. Only the first answer waits, so the second one is saved for Turkey.
   await expect.poll(() => asked(page)).toEqual(["tr", "tr"]);
   await expect.poll(() => saved(page)).toEqual([[237, "USD"]]);
   await setRegion(page, "jp");
-  const now = card.locator("dl > div").filter({ hasText: "Steam price now" }).locator("dd");
-  await expect(now).toHaveText("¥575");
+  const now = details.locator("dl > div").filter({ hasText: "Price now" }).locator("dd");
+  await expect(now).toHaveText("¥575, 75% off");
   await page.evaluate(async () => {
     const { db } = await import(/* @vite-ignore */ "/src/db.ts" as string);
     await db.steamPrices.clear();
@@ -116,7 +117,7 @@ test("a wishlist sync keeps the games but not the prices of a region that was ch
   await holdFirstAnswer(page);
   await openOneGame(page);
   await page.reload();
-  await page.getByRole("button", { name: "Import games" }).click();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByRole("button", { name: "Sync wishlist" }).click();
   await changeRegionBeforeTheAnswer(page);
   await expect(page.getByText("Synced 1 items")).toBeVisible();
@@ -178,8 +179,9 @@ test("details opened again after a region change don't show the remembered price
   await putRows(page, { steamPrices: [steamPrice("tr")], apiKeys: [{ name: "rawg", value: "0123456789abcdef0123456789abcdef" }] });
   await page.reload();
   const card = page.getByRole("article").filter({ hasText: "Zzyx Nowhere" });
+  const details = page.getByRole("complementary", { name: "Zzyx Nowhere details" });
   const title = card.getByRole("button", { name: "Zzyx Nowhere", exact: true });
-  const price = card.locator("dl > div").filter({ hasText: "Steam price now" });
+  const price = details.locator("dl > div").filter({ hasText: "Price now" });
   await title.click();
   await expect(price).toContainText("2.37");
   await page.waitForTimeout(5000); // RAWG is asked three times, a second apart. After that the details are remembered.
@@ -187,8 +189,8 @@ test("details opened again after a region change don't show the remembered price
   await expect(price).toHaveCount(0);
   await setRegion(page, "us");
   await title.click();
-  await expect(card.getByText("Library snapshot")).toBeVisible();
-  await expect(card.getByText(/2\.37/)).toHaveCount(0);
+  await expect(details.getByRole("combobox", { name: "Status" })).toBeVisible();
+  await expect(details.getByText(/2\.37/)).toHaveCount(0);
 });
 
 test("Update Steam prices says when Steam can't be reached", async ({ page }) => {

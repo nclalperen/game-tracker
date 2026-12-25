@@ -67,6 +67,7 @@ async function openEditor(page: Page, { title = "Hades", game, entry }: Game = {
 }
 
 async function reopen(page: Page) {
+  await page.getByRole("button", { name: "List", exact: true }).click();
   await page.getByRole("button", { name: /^Edit / }).first().click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByLabel("Steam app ID or store address")).not.toHaveValue("");
@@ -152,7 +153,7 @@ test("a slow HowLongToBeat answer after Cancel or Save saves nothing", async ({ 
 
 const hoursInDetails = async (page: Page, title: string) => {
   await page.getByRole("button", { name: title, exact: true }).click();
-  return page.getByRole("article");
+  return page.getByRole("complementary", { name: `${title} details` });
 };
 
 test("a look-up fills the empty fields, and Save keeps the values and where they came from", async ({ page }) => {
@@ -171,7 +172,7 @@ test("a look-up fills the empty fields, and Save keeps the values and where they
   const stores = await dumpStores(page);
   expect(stores.settings.find(({ key }) => key === "steam.myId")?.value).toBe("76561190000000001");
   expect([stores.steamOwned.length, stores.steamRecent.length, stores.steamAchievements.length]).toEqual([1, 1, 1]);
-  await expect((await hoursInDetails(page, "Hades")).getByText("HLTB", { exact: true }).first()).toBeVisible();
+  await expect((await hoursInDetails(page, "Hades")).getByText("HLTB").first()).toBeVisible();
 });
 
 test("a filled field stays, and the found value beside it can be taken", async ({ page }) => {
@@ -190,7 +191,7 @@ test("a filled field stays, and the found value beside it can be taken", async (
   // The account stays, although Steam's playtime was saved.
   expect(entry).toMatchObject({ status: "Backlog", price: 12.5, currencyCode: "EUR", accountId: "epic", playtimeForeverMin: 1500 });
   expect(game).toMatchObject({ ttbMedianMainH: 33, ttbSource: "manual", ocScore: 93, mcScore: 77, criticScoreSource: "metacritic" });
-  await expect((await hoursInDetails(page, "Hades")).getByText("Your own", { exact: true }).first()).toBeVisible();
+  await expect((await hoursInDetails(page, "Hades")).getByText("Your own").first()).toBeVisible();
 
   dialog = await reopen(page);
   await lookUp(dialog, "HowLongToBeat hours");
@@ -204,7 +205,7 @@ test("a filled field stays, and the found value beside it can be taken", async (
   ({ entry, game } = await saved(page));
   expect(entry).toMatchObject({ price: 6.24, currencyCode: "USD", ttbMedianMainH: 23.1 });
   expect(game).toMatchObject({ ttbMedianMainH: 23.1, ttbSource: "hltb-local" });
-  await expect(page.getByRole("article").getByText("HLTB", { exact: true }).first()).toBeVisible();
+  await expect(page.getByRole("complementary", { name: "Hades details" }).getByText("HLTB").first()).toBeVisible();
 });
 
 test("a value typed while the answer was on its way stays", async ({ page }) => {
@@ -275,9 +276,13 @@ for (const when of ["before", "during"]) {
     const after = await saved(page);
     expect(after.entry).toEqual({ ...entry, status: "Playing" });
     expect(after.game).toMatchObject(found);
-    for (const fact of ["23.1 h to beat", "$6.24", "Metacritic 93"]) {
+    await page.getByRole("button", { name: "Covers", exact: true }).click();
+    for (const fact of ["23.1 h to beat", "Metacritic 93"]) {
       await expect(page.getByRole("article").getByText(fact, { exact: true })).toBeVisible();
     }
+    const details = await hoursInDetails(page, "Hades");
+    await expect(details.getByText("23.1 h to beat", { exact: true })).toBeVisible();
+    await expect(details.locator("dl > div").filter({ hasText: "You paid" }).locator("dd")).toHaveText("$6.24");
   });
 }
 
@@ -294,6 +299,7 @@ test("two critic scores live side by side, and Save without a change saves nothi
   await field(dialog, "Hours to beat").fill("");
   await save(dialog);
   expect(await saved(page)).toEqual({ entry: { status: "Backlog", ocScore: 88 }, game: { ...before.game, ocScore: 88 } });
+  await page.getByRole("button", { name: "Covers", exact: true }).click();
   await expect(page.getByRole("article").getByText("Metacritic 77", { exact: true })).toBeVisible();
 });
 
@@ -344,7 +350,7 @@ for (const button of ["Save", "Cancel"]) {
     await field(dialog, "Hours to beat").fill("40");
     await dialog.getByRole("button", { name: button, exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.getByRole("article")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Hades", exact: true })).toHaveCount(0);
     const said = page.getByText("Hades is no longer in your library, so nothing was saved.");
     await expect(said).toHaveCount(button === "Save" ? 1 : 0);
     expect(await everything(page)).toEqual(before);
