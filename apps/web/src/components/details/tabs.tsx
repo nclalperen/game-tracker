@@ -79,13 +79,19 @@ export function Stores({ stores }: { stores: RawgStoreInfo[] }) {
     <ul className="flex flex-wrap gap-2">
       {stores.map((store) => {
         const href = store.url ?? (store.domain ? `https://${store.domain}` : null);
-        return href ? (
-          <li key={`${store.id}-${href}`}>
-            <a href={href} target="_blank" rel="noopener noreferrer" className="btn-ghost">
-              {getStoreInfo(store.id)?.name ?? store.name}
-            </a>
+        const name = getStoreInfo(store.id)?.name ?? store.name;
+        return (
+          <li key={`${store.id}-${href ?? store.name}`}>
+            {href ? (
+              <a href={href} target="_blank" rel="noopener noreferrer" className="btn-ghost">
+                {name}
+              </a>
+            ) : (
+              // Without an address it is only a name, so it doesn't look like something to press.
+              <a className="btn-ghost cursor-default !border-dashed !bg-transparent !text-muted">{name}</a>
+            )}
           </li>
-        ) : null;
+        );
       })}
     </ul>
   );
